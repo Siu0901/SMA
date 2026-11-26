@@ -60,3 +60,25 @@ class CheckResult(BaseModel):
 
     ok: bool
     observed: dict[str, Any] = Field(default_factory=dict)
+
+
+class Stage(StrEnum):
+    """ 진행 중인 사건이 지금 어디에 있는가. incidents.stage 에 들어가는 값 """
+
+    DIAGNOSING = "diagnosing"
+    AWAITING_APPROVAL = "awaiting_approval"
+    ACTING = "acting"
+    VERIFYING = "verifying"
+
+
+class Outcome(StrEnum):
+    """ 사건이 어떻게 끝났는가. incidents.outcome 에 들어가는 값 """
+
+    RECOVERED = "recovered"
+    NO_ISSUE = "no_issue"
+    REPORTED_ONLY = "reported_only"
+    REJECTED = "rejected"
+    EXPIRED = "expired"
+    BLOCKED = "blocked"
+    UNKNOWN_CAUSE = "unknown_cause"
+    HANDED_OFF = "handed_off"
