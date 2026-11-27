@@ -4,3 +4,7 @@ class SmaError(Exception):
 
 class ConfigError(SmaError):
     """ 설정이 없거나 잘못됨 """
+
+
+class NotifyError(SmaError):
+    """알림을 보내지 못했다 """
