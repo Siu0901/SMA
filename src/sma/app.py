@@ -1,0 +1,94 @@
+import asyncio
+import logging
+import signal
+import sys
+
+import discord
+
+from sma.config import Config, load
+from sma.detect.events import EventDetector
+from sma.discord.bot import Bot
+from sma.discord.notifier import DiscordNotifier
+from sma.dispatch import Dispatcher, notify_only
+from sma.errors import ConfigError, SmaError
+from sma.runtime.docker import DockerClient
+from sma.store.db import connect
+from sma.store.incidents import IncidentStore
+
+log = logging.getLogger(__name__)
+
+
+async def run(config: Config) -> None:
+    conn = await connect(config.db_path)
+    docker = DockerClient()
+    bot = Bot()
+    try:
+        # 연결 확인
+        try:
+            containers = await docker.list_containers()
+        except Exception as e:
+            raise SmaError(f"도커에 연결하지 못했다. 도커가 켜져 있는지 확인한다. ({e})") from e
+        try:
+            await bot.login(config.discord_token.get_secret_value())
+        except discord.LoginFailure as e:
+            raise ConfigError("디스코드 봇 토큰이 틀렸다. SMA_DISCORD_TOKEN 을 확인한다.") from e
+
+        incidents = IncidentStore(conn)
+        notifier = DiscordNotifier(bot)
+        dispatcher = Dispatcher(incidents, notifier, notify_only(incidents, notifier))
+        detector = EventDetector(
+            docker,
+            dispatcher.submit,
+            restart_loop_count=config.restart_loop_count,
+            restart_loop_window_s=config.restart_loop_window_s,
+        )
+
+        tasks = [
+            asyncio.create_task(bot.connect(), name="디스코드"),
+            asyncio.create_task(dispatcher.run(), name="배차"),
+            asyncio.create_task(detector.run(), name="도커 감지"),
+        ]
+        stop = asyncio.create_task(_wait_for_signal(), name="종료 신호")
+        try:
+            await notifier.report(f"🟢 감시를 시작했습니다. 컨테이너 {len(containers)}개")
+            log.info("시작했다. 컨테이너 %d개", len(containers))
+
+            done, _ = await asyncio.wait([stop, *tasks], return_when=asyncio.FIRST_COMPLETED)
+            for task in done - {stop}:
+                raise SmaError(f"{task.get_name()} 이(가) 멈췄다") from task.exception()
+            log.info("종료 신호를 받았다")
+        finally:
+            for task in [stop, *tasks]:
+                task.cancel()
+            await asyncio.gather(stop, *tasks, return_exceptions=True)
+    finally:
+        await bot.close()
+        await docker.close()
+        await conn.close()
+        log.info("닫았다")
+
+
+async def _wait_for_signal() -> None:
+    """ 시스템 종료 신호가 올 때까지 기다림 """
+    loop = asyncio.get_running_loop()
+    stop = asyncio.Event()
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        loop.add_signal_handler(sig, stop.set)
+    await stop.wait()
+
+
+def main() -> None:
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s"
+    )
+    logging.getLogger("discord").setLevel(logging.WARNING)
+    try:
+        asyncio.run(run(load()))
+    except SmaError as e:
+        print(f"오류: {e}", file=sys.stderr)
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()
