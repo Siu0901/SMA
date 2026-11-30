@@ -1,0 +1,133 @@
+import asyncio
+import logging
+import time
+from collections.abc import Awaitable, Callable
+
+from sma.models import Incident, Kind, Outcome, Source
+from sma.notify import Notifier
+from sma.store.incidents import IncidentStore
+
+log = logging.getLogger(__name__)
+
+
+Handler = Callable[[Incident], Awaitable[None]]
+
+
+_NEVER_SUPPRESSED = {Source.USER, Source.SCHEDULE}
+
+
+class Dispatcher:
+    def __init__(
+        self,
+        incidents: IncidentStore,
+        notifier: Notifier,
+        handler: Handler,
+        repeat_suppress_s: float = 600.0,
+    ) -> None:
+        self._incidents = incidents
+        self._notifier = notifier
+        self._handler = handler
+        self._repeat_suppress_s = repeat_suppress_s
+        self._queue: asyncio.Queue[Incident] = asyncio.Queue()
+        self._running: set[asyncio.Task[None]] = set()
+        self._last_seen: dict[tuple[str | None, Kind], float] = {}  # (컨테이너, 종류) → 받은 시각
+
+
+    async def submit(self, incident: Incident) -> None:
+        self._queue.put_nowait(incident)
+
+
+    async def run(self) -> None:
+        """ 계속 사건 처리하는거 """
+        try:
+            while True:
+                incident = await self._queue.get()
+                try:
+                    await self._accept(incident)
+                except Exception:
+                    log.exception("사건을 받다가 오류가 났다: %s", incident.id)
+        finally:
+            for task in self._running:
+                task.cancel()
+            await asyncio.gather(*self._running, return_exceptions=True)
+
+
+    async def _accept(self, incident: Incident) -> None:
+        if self._is_repeat(incident):
+            log.info("방금 다룬 사건이라 넘긴다: %s %s", incident.container, incident.kind)
+            return
+        if not await self._incidents.create(incident):
+            log.info("진행 중인 사건이 있어 넘긴다: %s %s", incident.container, incident.kind)
+            return
+
+        log.info("사건 시작: %s %s %s", incident.id, incident.container, incident.kind)
+        task = asyncio.create_task(self._handle(incident))
+        self._running.add(task)
+        task.add_done_callback(self._running.discard)
+
+
+    def _is_repeat(self, incident: Incident) -> bool:
+        if incident.source in _NEVER_SUPPRESSED:
+            return False
+        key = (incident.container, incident.kind)
+        now = time.monotonic()
+        last = self._last_seen.get(key)
+        if last is not None and now - last < self._repeat_suppress_s:
+            return True
+        self._last_seen[key] = now
+        return False
+
+
+    async def _handle(self, incident: Incident) -> None:
+        try:
+            await self._handler(incident)
+        except asyncio.CancelledError:
+            raise  # 프로세스가 꺼지는 중. 사건은 진행 중으로 남겨 다음에 이어 간다
+        except Exception:
+            log.exception("사건을 처리하다가 오류가 났다: %s", incident.id)
+            await self._incidents.close(incident.id, Outcome.HANDED_OFF)
+            try:
+                await self._notifier.report(
+                    f"⚠️ {describe(incident)}\n"
+                    "처리하다가 오류가 나서 멈췄습니다. 직접 확인이 필요합니다."
+                )
+            except Exception:
+                log.exception("오류 알림도 보내지 못했다: %s", incident.id)
+
+
+def notify_only(incidents: IncidentStore, notifier: Notifier) -> Handler:
+    """ 진단 없이 알리기만 하는 임시 처리 함수. 사건 그래프를 만들면 그것으로 바꾼다 """
+
+    async def handle(incident: Incident) -> None:
+        await notifier.report(f"🔴 {describe(incident)}")
+        await incidents.close(incident.id, Outcome.REPORTED_ONLY)
+
+    return handle
+
+
+def describe(incident: Incident) -> str:
+    target = f"`{incident.container}` 컨테이너" if incident.container else "서버"
+    o = incident.observed
+    match incident.kind:
+        case Kind.DIED:
+            return f"{target}가 오류로 종료됐습니다 (종료 코드 {o.get('exit_code')})"
+        case Kind.OOM:
+            return f"{target}가 메모리 초과로 종료됐습니다"
+        case Kind.RESTART_LOOP:
+            return f"{target}가 재시작을 반복하고 있습니다 ({o.get('deaths')}회)"
+        case Kind.UNHEALTHY:
+            return f"{target}의 헬스체크가 실패하고 있습니다"
+        case Kind.DISK:
+            return f"{target}의 디스크가 부족합니다"
+        case Kind.MEMORY:
+            return f"{target}의 메모리가 부족합니다"
+        case Kind.PORT_DOWN:
+            return f"{target}의 포트가 응답하지 않습니다"
+        case Kind.PORT_SLOW:
+            return f"{target}의 응답이 평소보다 느립니다"
+        case Kind.GPU_LOST:
+            return f"{target}에서 GPU가 보이지 않습니다"
+        case Kind.MODEL_ON_CPU:
+            return f"{target}의 모델이 CPU에서 돌고 있습니다"
+        case Kind.MANUAL:
+            return f"{target} 점검 요청"
