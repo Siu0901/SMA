@@ -9,7 +9,7 @@ from sma.models import CheckResult, Incident
 
 log = logging.getLogger(__name__)
 
-OnIncident = Callable[[Incident], Awaitable[None]]
+OnIncident = Callable[[Incident], Awaitable[bool]]
 
 
 class PeriodicDetector(ABC):
@@ -33,10 +33,11 @@ class PeriodicDetector(ABC):
     async def tick(self) -> None:
         """ 한 번 확인하고, 새로 생긴 이상만 넘긴다 """
         found = await self.scan()
+        reported: set[str] = set()
         for key, incident in found.items():
-            if key not in self._ongoing:
-                await self._on_incident(incident)
-        self._ongoing = set(found)
+            if key in self._ongoing or await self._on_incident(incident):
+                reported.add(key)
+        self._ongoing = reported
 
 
     @abstractmethod
