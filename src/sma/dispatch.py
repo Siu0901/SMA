@@ -28,54 +28,56 @@ class Dispatcher:
         self._notifier = notifier
         self._handler = handler
         self._repeat_suppress_s = repeat_suppress_s
-        self._queue: asyncio.Queue[Incident] = asyncio.Queue()
+        self._queue: asyncio.Queue[tuple[Incident, asyncio.Future[bool]]] = asyncio.Queue()
         self._running: set[asyncio.Task[None]] = set()
         self._last_seen: dict[tuple[str | None, Kind], float] = {}  # (컨테이너, 종류) → 받은 시각
 
 
-    async def submit(self, incident: Incident) -> None:
-        self._queue.put_nowait(incident)
+    async def submit(self, incident: Incident) -> bool:
+        """ 받아서 처리를 시작했으면 True, 중복이라 넘겼으면 False """
+        accepted: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
+        self._queue.put_nowait((incident, accepted))
+        return await accepted
 
 
     async def run(self) -> None:
         """ 계속 사건 처리하는거 """
         try:
             while True:
-                incident = await self._queue.get()
+                incident, accepted = await self._queue.get()
                 try:
-                    await self._accept(incident)
+                    accepted.set_result(await self._accept(incident))
                 except Exception:
                     log.exception("사건을 받다가 오류가 났다: %s", incident.id)
+                    accepted.set_result(False)
         finally:
             for task in self._running:
                 task.cancel()
             await asyncio.gather(*self._running, return_exceptions=True)
 
 
-    async def _accept(self, incident: Incident) -> None:
+    async def _accept(self, incident: Incident) -> bool:
         if self._is_repeat(incident):
             log.info("방금 다룬 사건이라 넘긴다: %s %s", incident.container, incident.kind)
-            return
+            return False
         if not await self._incidents.create(incident):
             log.info("진행 중인 사건이 있어 넘긴다: %s %s", incident.container, incident.kind)
-            return
+            return False
 
+        # 실제로 받은 것만 적는다. 넘긴 것까지 적으면 그 사건은 나중에도 계속 걸러진다
+        self._last_seen[(incident.container, incident.kind)] = time.monotonic()
         log.info("사건 시작: %s %s %s", incident.id, incident.container, incident.kind)
         task = asyncio.create_task(self._handle(incident))
         self._running.add(task)
         task.add_done_callback(self._running.discard)
+        return True
 
 
     def _is_repeat(self, incident: Incident) -> bool:
         if incident.source in _NEVER_SUPPRESSED:
             return False
-        key = (incident.container, incident.kind)
-        now = time.monotonic()
-        last = self._last_seen.get(key)
-        if last is not None and now - last < self._repeat_suppress_s:
-            return True
-        self._last_seen[key] = now
-        return False
+        last = self._last_seen.get((incident.container, incident.kind))
+        return last is not None and time.monotonic() - last < self._repeat_suppress_s
 
 
     async def _handle(self, incident: Incident) -> None:
@@ -118,9 +120,9 @@ def describe(incident: Incident) -> str:
         case Kind.UNHEALTHY:
             return f"{target}의 헬스체크가 실패하고 있습니다"
         case Kind.DISK:
-            return f"{target}의 디스크가 부족합니다"
+            return f"{target}의 디스크가 부족합니다 (`{o.get('path')}` {o.get('percent')}% 사용)"
         case Kind.MEMORY:
-            return f"{target}의 메모리가 부족합니다"
+            return f"{target}의 메모리가 부족합니다 ({o.get('percent')}% 사용)"
         case Kind.PORT_DOWN:
             return f"{target}의 포트가 응답하지 않습니다"
         case Kind.PORT_SLOW:

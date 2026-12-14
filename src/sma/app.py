@@ -7,6 +7,7 @@ import discord
 
 from sma.config import Config, load
 from sma.detect.events import EventDetector
+from sma.detect.resources import ResourceDetector
 from sma.discord.bot import Bot
 from sma.discord.notifier import DiscordNotifier
 from sma.dispatch import Dispatcher, notify_only
@@ -42,11 +43,18 @@ async def run(config: Config) -> None:
             restart_loop_count=config.restart_loop_count,
             restart_loop_window_s=config.restart_loop_window_s,
         )
+        resources = ResourceDetector(
+            dispatcher.submit,
+            config.detect_interval_s,
+            disk_percent=config.disk_percent,
+            memory_percent=config.memory_percent,
+        )
 
         tasks = [
             asyncio.create_task(bot.connect(), name="디스코드"),
             asyncio.create_task(dispatcher.run(), name="배차"),
             asyncio.create_task(detector.run(), name="도커 감지"),
+            asyncio.create_task(resources.run(), name="자원 감지"),
         ]
         stop = asyncio.create_task(_wait_for_signal(), name="종료 신호")
         try:
