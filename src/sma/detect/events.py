@@ -2,9 +2,9 @@ import asyncio
 import logging
 import time
 from collections import defaultdict, deque
-from collections.abc import Awaitable, Callable
 from typing import Any
 
+from sma.detect.base import OnIncident
 from sma.models import CheckResult, Incident, Kind, Source
 from sma.runtime.docker import DockerClient
 
@@ -13,8 +13,6 @@ log = logging.getLogger(__name__)
 # kill 사건 뒤 이 시간 안에 죽으면 사람이 멈춘 것으로 침
 MANUAL_STOP_WINDOW_S = 60.0
 RECONNECT_DELAY_S = 5.0
-
-OnIncident = Callable[[Incident], Awaitable[None]]
 
 
 class EventDetector:
