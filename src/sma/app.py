@@ -8,6 +8,7 @@ import discord
 from sma.config import Config, load
 from sma.detect.events import EventDetector
 from sma.detect.resources import ResourceDetector
+from sma.detect.ports import PortDetector
 from sma.discord.bot import Bot
 from sma.discord.notifier import DiscordNotifier
 from sma.dispatch import Dispatcher, notify_only
@@ -15,6 +16,7 @@ from sma.errors import ConfigError, SmaError
 from sma.runtime.docker import DockerClient
 from sma.store.db import connect
 from sma.store.incidents import IncidentStore
+from sma.store.baselines import BaselineStore
 
 log = logging.getLogger(__name__)
 
@@ -49,12 +51,22 @@ async def run(config: Config) -> None:
             disk_percent=config.disk_percent,
             memory_percent=config.memory_percent,
         )
+        ports = PortDetector(
+            docker,
+            BaselineStore(conn),
+            dispatcher.submit,
+            config.detect_interval_s,
+            timeout_s=config.port_timeout_s,
+            slow_factor=config.slow_factor,
+            slow_consecutive=config.slow_consecutive,
+        )
 
         tasks = [
             asyncio.create_task(bot.connect(), name="디스코드"),
             asyncio.create_task(dispatcher.run(), name="배차"),
             asyncio.create_task(detector.run(), name="도커 감지"),
             asyncio.create_task(resources.run(), name="자원 감지"),
+            asyncio.create_task(ports.run(), name="포트 감지"),
         ]
         stop = asyncio.create_task(_wait_for_signal(), name="종료 신호")
         try:

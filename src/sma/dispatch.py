@@ -124,9 +124,12 @@ def describe(incident: Incident) -> str:
         case Kind.MEMORY:
             return f"{target}의 메모리가 부족합니다 ({o.get('percent')}% 사용)"
         case Kind.PORT_DOWN:
-            return f"{target}의 포트가 응답하지 않습니다"
+            return f"{target}의 {o.get('container_port')}번 포트가 응답하지 않습니다"
         case Kind.PORT_SLOW:
-            return f"{target}의 응답이 평소보다 느립니다"
+            return (
+                f"{target}의 {o.get('container_port')}번 포트 응답이 평소보다 느립니다 "
+                f"({o.get('ms')}ms, 평소 {o.get('usual_ms')}ms)"
+            )
         case Kind.GPU_LOST:
             return f"{target}에서 GPU가 보이지 않습니다"
         case Kind.MODEL_ON_CPU:
