@@ -17,6 +17,14 @@ class ContainerInfo:
     state: str  # running | exited | paused | restarting 등등
     status: str  # Up 3 hours (healthy) 같은 사람이 읽는거
     labels: dict[str, str]
+    ports: tuple[PublishedPort, ...]  # 서버 밖으로 열어 둔 TCP 포트
+
+
+@dataclass(frozen=True)
+class PublishedPort:
+    host: str
+    host_port: int  # 서버에서 접속하는 번호
+    container_port: int  # 컨테이너 안의 번호
 
 
 class DockerClient:
@@ -64,4 +72,20 @@ def _to_info(raw: dict[str, Any]) -> ContainerInfo:
         state=raw.get("State", ""),
         status=raw.get("Status", ""),
         labels=raw.get("Labels") or {},
+        ports=_published_ports(raw.get("Ports") or []),
     )
+
+
+def _published_ports(raw: list[dict[str, Any]]) -> tuple[PublishedPort, ...]:
+    # 같은 포트가 IPv4 와 IPv6 로 두 번 나오므로 집합으로 한 번만 남긴다
+    found = {
+        (_connect_host(p.get("IP") or ""), p["PublicPort"], p["PrivatePort"])
+        for p in raw
+        if p.get("Type") == "tcp" and p.get("PublicPort")
+    }
+    return tuple(PublishedPort(host, port, inner) for host, port, inner in sorted(found))
+
+
+def _connect_host(ip: str) -> str:
+    """접속할 주소를 정한다. 모든 주소에 열어 둔 포트는 이 서버 자신으로 접속한다."""
+    return "127.0.0.1" if ip in ("", "0.0.0.0", "::") else ip
