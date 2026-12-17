@@ -11,7 +11,8 @@ CREATE TABLE incidents (
   outcome       TEXT,
 
   detected_at   TEXT NOT NULL,
-  closed_at     TEXT
+  closed_at     TEXT,
+  recovered_at  TEXT
 );
 
 CREATE UNIQUE INDEX one_active_per_container
