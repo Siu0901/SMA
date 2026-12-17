@@ -4,7 +4,19 @@ from typing import Any
 
 import aiosqlite
 
-from sma.models import Incident, Outcome, Stage, now_utc
+from sma.models import Incident, Outcome, Source, Stage, now_utc
+
+# 조치로 복구하지 못한 채 닫힌 결과들. 이런 사건은 닫힌 뒤에도 정상으로 돌아오는지 지켜본다
+_UNRESOLVED = (
+    Outcome.REPORTED_ONLY,
+    Outcome.REJECTED,
+    Outcome.EXPIRED,
+    Outcome.BLOCKED,
+    Outcome.UNKNOWN_CAUSE,
+    Outcome.HANDED_OFF,
+)
+# 사람이 시킨 점검에는 다시 확인할 감지 항목이 없다
+_NOT_DETECTED = (Source.USER, Source.SCHEDULE)
 
 
 class IncidentRecord(Incident):
@@ -15,6 +27,7 @@ class IncidentRecord(Incident):
     conclusion: dict[str, Any] | None = None
     outcome: Outcome | None = None
     closed_at: datetime | None = None
+    recovered_at: datetime | None = None
 
 
 class IncidentStore:
@@ -107,6 +120,51 @@ class IncidentStore:
         )
         await self._conn.commit()
         return cursor.rowcount == 1
+
+
+    async def list_unrecovered(self, closed_after: datetime) -> list[IncidentRecord]:
+        """
+        닫혔지만 아직 정상으로 돌아온 것을 확인하지 못한 사건. `closed_after` 뒤에 닫힌 것만.
+        같은 컨테이너·같은 종류에서는 가장 최근 것만, 그 컨테이너에 진행 중인 사건이 없을 때만 준다
+        """
+        outcomes = ", ".join("?" for _ in _UNRESOLVED)
+        sources = ", ".join("?" for _ in _NOT_DETECTED)
+        async with self._conn.execute(
+            f"""
+            SELECT * FROM incidents AS i
+             WHERE i.status = 'closed'
+               AND i.recovered_at IS NULL
+               AND i.outcome IN ({outcomes})
+               AND i.source NOT IN ({sources})
+               AND i.closed_at >= ?
+               AND NOT EXISTS (
+                   SELECT 1 FROM incidents AS newer
+                    WHERE newer.container IS i.container
+                      AND newer.kind = i.kind
+                      AND newer.detected_at > i.detected_at
+               )
+               AND NOT EXISTS (
+                   SELECT 1 FROM incidents AS active
+                    WHERE active.status = 'active'
+                      AND (active.container = i.container
+                           OR (i.container IS NULL AND active.container IS NULL
+                               AND active.kind = i.kind))
+               )
+             ORDER BY i.detected_at
+            """,
+            (*_UNRESOLVED, *_NOT_DETECTED, closed_after.isoformat()),
+        ) as cursor:
+            rows = await cursor.fetchall()
+        return [_to_record(row) for row in rows]
+
+
+    async def mark_recovered(self, incident_id: str) -> None:
+        """ 닫힌 뒤 정상으로 돌아온 것을 확인한 시각을 적는다. outcome 은 바꾸지 않는다 """
+        await self._conn.execute(
+            "UPDATE incidents SET recovered_at = ? WHERE id = ? AND recovered_at IS NULL",
+            (now_utc().isoformat(), incident_id),
+        )
+        await self._conn.commit()
 
 
 def _to_record(row: aiosqlite.Row) -> IncidentRecord:
