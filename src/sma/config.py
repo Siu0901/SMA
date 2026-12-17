@@ -58,7 +58,6 @@ class Config(BaseSettings):
 
     # 정리
     checkpoint_keep_days: int = 7
-    chat_history_messages: int = 20  # LLM 에 보내는 최근 대화 개수
     port_samples_keep: int = 300  # 포트 하나당 남기는 표본 수
 
     @property
