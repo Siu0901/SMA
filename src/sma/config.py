@@ -44,6 +44,8 @@ class Config(BaseSettings):
     slow_factor: float = 3.0  # 평소 시간의 몇 배면 느림인가 - 걍 임의로 정한거
     slow_consecutive: int = 3  # 몇 번 연속이면 사건인가 - 걍 임의로 정한거
     port_timeout_s: float = 10.0
+    recovery_confirm_count: int = 2  # 몇 번 연속 정상이면 복구인가
+    recovery_watch_hours: int = 24  # 닫힌 뒤 얼마 동안 지켜보는가
 
     # 진단
     max_steps: int = 15  # 넘으면 원인 불명

@@ -5,6 +5,8 @@ import sys
 
 import discord
 
+from sma.models import Source
+from sma.recovery import RecoveryWatcher
 from sma.config import Config, load
 from sma.detect.events import EventDetector
 from sma.detect.resources import ResourceDetector
@@ -60,6 +62,18 @@ async def run(config: Config) -> None:
             slow_factor=config.slow_factor,
             slow_consecutive=config.slow_consecutive,
         )
+        recovery = RecoveryWatcher(
+            incidents,
+            notifier,
+            {
+                Source.DOCKER_EVENT: detector.check,
+                Source.RESOURCE: resources.check,
+                Source.PORT: ports.check,
+            },
+            config.detect_interval_s,
+            confirm_count=config.recovery_confirm_count,
+            watch_hours=config.recovery_watch_hours,
+        )
 
         tasks = [
             asyncio.create_task(bot.connect(), name="디스코드"),
@@ -67,6 +81,7 @@ async def run(config: Config) -> None:
             asyncio.create_task(detector.run(), name="도커 감지"),
             asyncio.create_task(resources.run(), name="자원 감지"),
             asyncio.create_task(ports.run(), name="포트 감지"),
+            asyncio.create_task(recovery.run(), name="복구 확인"),
         ]
         stop = asyncio.create_task(_wait_for_signal(), name="종료 신호")
         try:
