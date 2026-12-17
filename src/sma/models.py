@@ -12,8 +12,6 @@ class Source(StrEnum):
     RESOURCE = "resource"
     PORT = "port"
     GPU = "gpu"
-    SCHEDULE = "schedule"
-    USER = "user"
 
 
 class Kind(StrEnum):
@@ -28,7 +26,6 @@ class Kind(StrEnum):
     PORT_SLOW = "port_slow"
     GPU_LOST = "gpu_lost"
     MODEL_ON_CPU = "model_on_cpu"
-    MANUAL = "manual"
 
 
 def now_utc() -> datetime:
@@ -41,7 +38,7 @@ def new_incident_id() -> str:
 
 
 class Incident(BaseModel):
-    """ 사건 하나. 감지기, 정기 실행&대화가 만들어 배차에 넘긴다 """
+    """ 사건 하나. 감지기가 만들어 배차에 넘긴다 """
 
     model_config = ConfigDict(frozen=True)
 
@@ -69,6 +66,7 @@ class Stage(StrEnum):
     AWAITING_APPROVAL = "awaiting_approval"
     ACTING = "acting"
     VERIFYING = "verifying"
+    INVESTIGATING = "investigating"
 
 
 class Outcome(StrEnum):
