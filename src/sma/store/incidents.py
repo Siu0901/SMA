@@ -4,7 +4,7 @@ from typing import Any
 
 import aiosqlite
 
-from sma.models import Incident, Outcome, Source, Stage, now_utc
+from sma.models import Incident, Outcome, Stage, now_utc
 
 # 조치로 복구하지 못한 채 닫힌 결과들. 이런 사건은 닫힌 뒤에도 정상으로 돌아오는지 지켜본다
 _UNRESOLVED = (
@@ -15,8 +15,6 @@ _UNRESOLVED = (
     Outcome.UNKNOWN_CAUSE,
     Outcome.HANDED_OFF,
 )
-# 사람이 시킨 점검에는 다시 확인할 감지 항목이 없다
-_NOT_DETECTED = (Source.USER, Source.SCHEDULE)
 
 
 class IncidentRecord(Incident):
@@ -128,14 +126,12 @@ class IncidentStore:
         같은 컨테이너·같은 종류에서는 가장 최근 것만, 그 컨테이너에 진행 중인 사건이 없을 때만 준다
         """
         outcomes = ", ".join("?" for _ in _UNRESOLVED)
-        sources = ", ".join("?" for _ in _NOT_DETECTED)
         async with self._conn.execute(
             f"""
             SELECT * FROM incidents AS i
              WHERE i.status = 'closed'
                AND i.recovered_at IS NULL
                AND i.outcome IN ({outcomes})
-               AND i.source NOT IN ({sources})
                AND i.closed_at >= ?
                AND NOT EXISTS (
                    SELECT 1 FROM incidents AS newer
@@ -152,7 +148,7 @@ class IncidentStore:
                )
              ORDER BY i.detected_at
             """,
-            (*_UNRESOLVED, *_NOT_DETECTED, closed_after.isoformat()),
+            (*_UNRESOLVED, closed_after.isoformat()),
         ) as cursor:
             rows = await cursor.fetchall()
         return [_to_record(row) for row in rows]

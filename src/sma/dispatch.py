@@ -3,7 +3,7 @@ import logging
 import time
 from collections.abc import Awaitable, Callable
 
-from sma.models import Incident, Kind, Outcome, Source
+from sma.models import Incident, Kind, Outcome
 from sma.notify import Notifier
 from sma.store.incidents import IncidentStore
 
@@ -11,9 +11,6 @@ log = logging.getLogger(__name__)
 
 
 Handler = Callable[[Incident], Awaitable[None]]
-
-
-_NEVER_SUPPRESSED = {Source.USER, Source.SCHEDULE}
 
 
 class Dispatcher:
@@ -74,8 +71,6 @@ class Dispatcher:
 
 
     def _is_repeat(self, incident: Incident) -> bool:
-        if incident.source in _NEVER_SUPPRESSED:
-            return False
         last = self._last_seen.get((incident.container, incident.kind))
         return last is not None and time.monotonic() - last < self._repeat_suppress_s
 
@@ -134,5 +129,3 @@ def describe(incident: Incident) -> str:
             return f"{target}에서 GPU가 보이지 않습니다"
         case Kind.MODEL_ON_CPU:
             return f"{target}의 모델이 CPU에서 돌고 있습니다"
-        case Kind.MANUAL:
-            return f"{target} 점검 요청"
