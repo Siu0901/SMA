@@ -104,8 +104,12 @@ class EventDetector:
         return Incident(source=Source.DOCKER_EVENT, kind=kind, container=name, observed=observed)
 
 
-    async def check(self, name: str) -> CheckResult:
-        state = (await self._docker.inspect(name))["State"]
+    async def check(self, incident: Incident) -> CheckResult:
+        assert incident.container is not None
+        info = await self._docker.inspect(incident.container)
+        if info is None:
+            return CheckResult(ok=False, observed={"status": "removed"})
+        state = info["State"]
         health = state.get("Health", {}).get("Status")  # 헬스체크가 없는 컨테이너면 None
         observed = {
             "status": state["Status"],
@@ -113,5 +117,6 @@ class EventDetector:
             "exit_code": state["ExitCode"],
             "oom_killed": state["OOMKilled"],
         }
-        ok = state["Status"] == "running" and health != "unhealthy"
+        # 헬스체크가 있으면 healthy 가 될 때까지 기다린다. 켜지는 중(starting)은 아직 정상이 아니다
+        ok = state["Status"] == "running" and health in (None, "healthy")
         return CheckResult(ok=ok, observed=observed)

@@ -44,9 +44,16 @@ class DockerClient:
         return [_to_info(c._container) for c in containers]
 
 
-    async def inspect(self, name: str) -> dict[str, Any]:
-        container = await self._docker.containers.get(name)
-        return await container.show()
+    async def inspect(self, name: str) -> dict[str, Any] | None:
+        """ 컨테이너의 자세한 정보. 그런 컨테이너가 없으면 None """
+        try:
+            container = await self._docker.containers.get(name)
+            info: dict[str, Any] = await container.show()
+        except aiodocker.DockerError as e:
+            if e.status == 404:
+                return None
+            raise
+        return info
 
 
     async def events(self) -> AsyncIterator[dict[str, Any]]:
