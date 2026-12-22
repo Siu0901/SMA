@@ -12,7 +12,7 @@ Provider = Literal["anthropic", "google"]
 
 DEFAULT_MODELS: dict[Provider, str] = {
     "anthropic": "claude-haiku-5-5",
-    "google": "gemini-3.8-flash",
+    "google": "gemini-3.5-flash-lite"
 }
 
 
