@@ -56,6 +56,18 @@ class DockerClient:
         return info
 
 
+    async def logs(self, name: str, tail: int) -> str | None:
+        """ 로그의 마지막 `tail` 줄. 줄마다 앞에 시각이 붙는다. 그런 컨테이너가 없으면 None """
+        try:
+            container = await self._docker.containers.get(name)
+            chunks = await container.log(stdout=True, stderr=True, tail=tail, timestamps=True)
+        except aiodocker.DockerError as e:
+            if e.status == 404:
+                return None
+            raise
+        return "".join(chunks)
+
+
     async def events(self) -> AsyncIterator[dict[str, Any]]:
         """
         컨테이너에 일어나는 일을 실시간으로 하나씩 내놓는다.
