@@ -1,0 +1,132 @@
+import asyncio
+import json
+import logging
+import re
+from collections.abc import Awaitable, Iterable
+from typing import Any
+
+from sma.detect.resources import disk_paths, read_disk, read_memory
+from sma.models import Incident
+from sma.redact import redact
+from sma.runtime.docker import DockerClient
+
+log = logging.getLogger(__name__)
+
+LOG_LINES = 200
+LOG_CHARS = 10_000
+HEALTH_CHARS = 500
+READ_TIMEOUT_S = 15.0  # 자료 하나를 읽는 제한 시간
+
+# 도커가 로그 줄 앞에 붙이는 시각의 소수점 아래. 2026-12-23T01:02:03.123456789Z
+_FRACTION = re.compile(r"(?m)^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)\.\d+Z")
+
+
+async def collect(incident: Incident, docker: DockerClient, known: Iterable[str] = ()) -> str:
+    sections: list[tuple[str, Awaitable[str]]] = [("사건", _incident(incident))]
+    if incident.container is not None:
+        sections.append(("컨테이너 상태", _container(docker, incident.container)))
+        sections.append(("로그 끝부분", _logs(docker, incident.container)))
+    sections.append(("전체 컨테이너", _all_containers(docker)))
+    sections.append(("서버 자원", _server()))
+
+    secrets = list(known)
+    texts = await asyncio.gather(*(_read(title, source) for title, source in sections))
+    return "\n\n".join(
+        f"## {title}\n{_tail(redact(text, secrets), LOG_CHARS)}"
+        for (title, _), text in zip(sections, texts, strict=True)
+    )
+
+
+async def _read(title: str, source: Awaitable[str]) -> str:
+    """ 자료 하나를 읽는다. 못 읽으면 그렇게 적고, 나머지 자료로 계속한다 """
+    try:
+        async with asyncio.timeout(READ_TIMEOUT_S):
+            return await source
+    except Exception as e:
+        log.warning("자료를 읽지 못했다: %s", title, exc_info=True)
+        return f"(읽지 못함: {type(e).__name__} {e})"
+
+
+async def _incident(incident: Incident) -> str:
+    return _lines(
+        {
+            "종류": incident.kind,
+            "대상": incident.container or "서버 전체",
+            "감지 시각": incident.detected_at.isoformat(timespec="seconds"),
+            "관찰값": incident.observed,
+        }
+    )
+
+
+async def _container(docker: DockerClient, name: str) -> str:
+    info = await docker.inspect(name)
+    if info is None:
+        return "(컨테이너가 없음. 이미 지워졌다)"
+    state, config, host = info["State"], info["Config"], info["HostConfig"]
+    health = state.get("Health") or {}
+    checks = health.get("Log") or []
+    last_check = checks[-1]["Output"].strip()[:HEALTH_CHARS] if checks else ""
+    command = " ".join([*(config.get("Entrypoint") or []), *(config.get("Cmd") or [])])
+    mounts = [f"{m.get('Source')} -> {m['Destination']}" for m in info.get("Mounts") or []]
+    memory = host.get("Memory") or 0
+    return _lines(
+        {
+            "상태": state["Status"],
+            "종료 코드": state["ExitCode"],
+            "메모리 초과로 죽음": state["OOMKilled"],
+            "도커 오류": state.get("Error") or "없음",
+            "시작": state["StartedAt"],
+            "종료": state["FinishedAt"],
+            "재시작 횟수": info.get("RestartCount", 0),
+            "재시작 정책": (host.get("RestartPolicy") or {}).get("Name") or "no",
+            "메모리 한도": f"{memory // 1024**2}MB" if memory else "없음",
+            "헬스체크": health.get("Status", "없음"),
+            "마지막 헬스체크 출력": last_check or "없음",
+            "이미지": config["Image"],
+            "실행 명령": command,
+            "환경 변수 이름": _env_names(config.get("Env") or []),
+            "마운트": mounts,
+            "네트워크": list((info.get("NetworkSettings") or {}).get("Networks") or {}),
+        }
+    )
+
+
+def _env_names(env: list[str]) -> list[str]:
+    """ 값은 넘기지 않는다. 비어 있는 것은 원인일 수 있어 표시한다 """
+    pairs = (item.partition("=") for item in env)
+    return [name if value else f"{name}(빈 값)" for name, _, value in pairs]
+
+
+async def _logs(docker: DockerClient, name: str) -> str:
+    text = await docker.logs(name, LOG_LINES)
+    if text is None:
+        return "(컨테이너가 없음. 이미 지워졌다)"
+    return _FRACTION.sub(r"\1Z", text).strip() or "(로그가 비어 있음)"
+
+
+async def _all_containers(docker: DockerClient) -> str:
+    containers = await docker.list_containers()
+    return "\n".join(f"{c.name} | {c.status} | {c.image}" for c in containers) or "(없음)"
+
+
+async def _server() -> str:
+    disks = {f"디스크 {path}": await asyncio.to_thread(read_disk, path) for path in disk_paths()}
+    memory = await asyncio.to_thread(read_memory)
+    return _lines({**disks, "메모리": memory or "읽을 수 없음 (리눅스가 아님)"})
+
+
+def _lines(values: dict[str, Any]) -> str:
+    """ 이름: 값 을 한 줄에 하나씩. 목록과 dict 는 JSON 으로 적는다 """
+    return "\n".join(
+        f"{name}: "
+        f"{json.dumps(v, ensure_ascii=False) if isinstance(v, (dict, list)) else v}"
+        for name, v in values.items()
+    )
+
+
+def _tail(text: str, limit: int) -> str:
+    """ 길면 앞을 자르고 끝을 남긴다. 잘린 줄은 통째로 버린다 """
+    if len(text) <= limit:
+        return text
+    _, _, rest = text[-limit:].partition("\n")
+    return f"(앞부분 생략)\n{rest or text[-limit:]}"
