@@ -80,3 +80,32 @@ class Outcome(StrEnum):
     BLOCKED = "blocked"
     UNKNOWN_CAUSE = "unknown_cause"
     HANDED_OFF = "handed_off"
+
+
+# 클래스 설명글 llm이 보는 용임
+class Action(StrEnum):
+    """ 제안할 수 있는 조치 """
+
+    NONE = "none"
+    RESTART = "restart"
+    RECREATE = "recreate"
+    REBUILD = "rebuild"
+
+
+class Conclusion(BaseModel):
+    """ 장애 진단 결과 """
+
+    model_config = ConfigDict(frozen=True)
+
+    # LLM 은 위에서부터 채운다. 근거와 원인을 먼저 적고 조치를 나중에 고르게 이 순서로 둔다
+    evidence: list[str] = Field(description="판단의 근거. 자료에 있는 줄이나 값을 그대로 옮긴다")
+    cause: str = Field(description="원인 설명. 세 문장 이내")
+    needs_investigation: bool = Field(
+        description="이 자료만으로 원인을 알 수 없어 서버를 더 조사해야 하면 true"
+    )
+    action: Action = Field(description="제안할 조치")
+    target: str | None = Field(description="조치할 컨테이너 이름. 조치가 none 이면 null")
+    downtime: str | None = Field(
+        description="조치하는 동안 멈추는 것과 예상 시간. 조치가 none 이면 null"
+    )
+    manual_fix: str | None = Field(description="사람이 직접 해야 하는 일. 없으면 null")
