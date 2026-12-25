@@ -2,6 +2,7 @@ import asyncio
 import json
 import logging
 import re
+from pathlib import Path
 from collections.abc import Awaitable, Iterable
 from typing import Any
 
@@ -84,11 +85,18 @@ async def _container(docker: DockerClient, name: str) -> str:
             "마지막 헬스체크 출력": last_check or "없음",
             "이미지": config["Image"],
             "실행 명령": command,
+            "빌드 폴더": _build_dir(config.get("Labels") or {}),
             "환경 변수 이름": _env_names(config.get("Env") or []),
             "마운트": mounts,
             "네트워크": list((info.get("NetworkSettings") or {}).get("Networks") or {}),
         }
     )
+
+
+def _build_dir(labels: dict[str, str]) -> str:
+    """ compose 로 띄운 컨테이너의 폴더. 라벨이 없거나 폴더가 사라졌으면 재빌드할 수 없다 """
+    path = labels.get("com.docker.compose.project.working_dir")
+    return path if path and Path(path).is_dir() else "없음"
 
 
 def _env_names(env: list[str]) -> list[str]:
