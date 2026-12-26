@@ -101,7 +101,7 @@ class Conclusion(BaseModel):
     evidence: list[str] = Field(description="판단의 근거. 자료에 있는 줄이나 값을 그대로 옮긴다")
     cause: str = Field(description="원인 설명. 세 문장 이내")
     needs_investigation: bool = Field(
-        description="이 자료만으로 원인을 알 수 없어 서버를 더 조사해야 하면 true"
+        description="이 자료만으로 어떻게 고칠지 정할 수 없어 서버를 더 조사해야 하면 true"
     )
     action: Action = Field(description="제안할 조치")
     target: str | None = Field(description="조치할 컨테이너 이름. 조치가 none 이면 null")

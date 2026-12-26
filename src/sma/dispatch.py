@@ -40,6 +40,9 @@ class Dispatcher:
     async def run(self) -> None:
         """ 계속 사건 처리하는거 """
         try:
+            # 처리하다가 프로그램이 꺼진 사건. 남겨 두면 그 컨테이너의 새 사건이 버려진다
+            for unfinished in await self._incidents.list_active():
+                self._start(unfinished)
             while True:
                 incident, accepted = await self._queue.get()
                 try:
@@ -61,13 +64,17 @@ class Dispatcher:
             log.info("진행 중인 사건이 있어 넘긴다: %s %s", incident.container, incident.kind)
             return False
 
+        self._start(incident)
+        return True
+
+
+    def _start(self, incident: Incident) -> None:
         # 실제로 받은 것만 적는다. 넘긴 것까지 적으면 그 사건은 나중에도 계속 걸러진다
         self._last_seen[(incident.container, incident.kind)] = time.monotonic()
         log.info("사건 시작: %s %s %s", incident.id, incident.container, incident.kind)
         task = asyncio.create_task(self._handle(incident))
         self._running.add(task)
         task.add_done_callback(self._running.discard)
-        return True
 
 
     def _is_repeat(self, incident: Incident) -> bool:
@@ -86,20 +93,11 @@ class Dispatcher:
             try:
                 await self._notifier.report(
                     f"⚠️ {describe(incident)}\n"
-                    "처리하다가 오류가 나서 멈췄습니다. 직접 확인이 필요합니다."
+                    "처리하다가 오류가 나서 멈췄습니다. 직접 확인이 필요합니다.",
+                    incident.id,
                 )
             except Exception:
                 log.exception("오류 알림도 보내지 못했다: %s", incident.id)
-
-
-def notify_only(incidents: IncidentStore, notifier: Notifier) -> Handler:
-    """ 진단 없이 알리기만 하는 임시 처리 함수. 사건 그래프를 만들면 그것으로 바꾼다 """
-
-    async def handle(incident: Incident) -> None:
-        await notifier.report(f"🔴 {describe(incident)}")
-        await incidents.close(incident.id, Outcome.REPORTED_ONLY)
-
-    return handle
 
 
 def describe(incident: Incident) -> str:
