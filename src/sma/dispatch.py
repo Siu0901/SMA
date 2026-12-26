@@ -37,6 +37,22 @@ class Dispatcher:
         return await accepted
 
 
+    async def decide(self, incident_id: str, *, approved: bool) -> bool:
+        """ 승인 요청에 대한 답을 적고 사건을 이어 간다. 이미 정해졌거나 기한이 지났으면 False """
+        action = await self._incidents.get_action(incident_id)
+        if action is None or not await self._incidents.decide_action(action.id, approved=approved):
+            return False
+        await self.resume(incident_id)
+        return True
+
+
+    async def resume(self, incident_id: str) -> None:
+        """ 멈춰 있던 사건을 이어 간다. 이미 닫힌 사건이면 아무것도 하지 않는다 """
+        incident = await self._incidents.get(incident_id)
+        if incident is not None and incident.status == "active":
+            self._start(incident)
+
+
     async def run(self) -> None:
         """ 계속 사건 처리하는거 """
         try:

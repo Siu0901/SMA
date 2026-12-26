@@ -2,8 +2,11 @@ import asyncio
 import logging
 import signal
 import sys
-
+import aiosqlite
 import discord
+
+from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
+from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 
 from sma.models import Source
 from sma.recovery import RecoveryWatcher
@@ -17,17 +20,21 @@ from sma.detect.resources import ResourceDetector
 from sma.detect.ports import PortDetector
 from sma.discord.bot import Bot
 from sma.discord.notifier import DiscordNotifier
+from sma.discord.views import connect_buttons
 from sma.dispatch import Dispatcher
 from sma.store.audit import AuditStore
 from sma.store.db import connect
 from sma.store.incidents import IncidentStore
 from sma.store.baselines import BaselineStore
+from sma.agent.state import SAVED_TYPES
+from sma.cleanup import Cleaner
 
 log = logging.getLogger(__name__)
 
 
 async def run(config: Config) -> None:
     conn = await connect(config.db_path)
+    checkpoints = await aiosqlite.connect(config.checkpoints_path)
     docker = DockerClient()
     bot = Bot()
     try:
@@ -48,7 +55,12 @@ async def run(config: Config) -> None:
             notifier,
             docker,
             Llm(build_model(config), config.model, AuditStore(conn)),
+            AsyncSqliteSaver(
+                checkpoints,
+                serde=JsonPlusSerializer(allowed_msgpack_modules=SAVED_TYPES)
+            ),
             action_cooldown_s=config.action_cooldown_s,
+            approval_timeout_s=config.approval_timeout_s,
             secrets=[
                 config.discord_token.get_secret_value(),
                 config.llm_api_key.get_secret_value(),
@@ -88,6 +100,8 @@ async def run(config: Config) -> None:
             confirm_count=config.recovery_confirm_count,
             watch_hours=config.recovery_watch_hours,
         )
+        connect_buttons(bot, dispatcher.decide)
+        cleaner = Cleaner(incidents, dispatcher)
 
         tasks = [
             asyncio.create_task(bot.connect(), name="디스코드"),
@@ -96,6 +110,7 @@ async def run(config: Config) -> None:
             asyncio.create_task(resources.run(), name="자원 감지"),
             asyncio.create_task(ports.run(), name="포트 감지"),
             asyncio.create_task(recovery.run(), name="복구 확인"),
+            asyncio.create_task(cleaner.run(), name="승인 기한 확인"),
         ]
         stop = asyncio.create_task(_wait_for_signal(), name="종료 신호")
         try:
@@ -113,6 +128,7 @@ async def run(config: Config) -> None:
     finally:
         await bot.close()
         await docker.close()
+        await checkpoints.close()
         await conn.close()
         log.info("닫았다")
 

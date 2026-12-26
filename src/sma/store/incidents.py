@@ -1,10 +1,19 @@
 import json
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 import aiosqlite
+from pydantic import BaseModel
 
-from sma.models import Incident, Outcome, Stage, now_utc
+from sma.models import (
+    Action,
+    ActionResult,
+    ActionStatus,
+    Incident,
+    Outcome,
+    Stage,
+    now_utc,
+)
 
 # 조치로 복구하지 못한 채 닫힌 결과들. 이런 사건은 닫힌 뒤에도 정상으로 돌아오는지 지켜본다
 _UNRESOLVED = (
@@ -26,6 +35,24 @@ class IncidentRecord(Incident):
     outcome: Outcome | None = None
     closed_at: datetime | None = None
     recovered_at: datetime | None = None
+
+
+class ActionRecord(BaseModel):
+    """ DB 에 저장된 조치. 승인 요청부터 실행 결과까지 한 줄이다 """
+
+    id: int
+    incident_id: str
+    container: str
+    kind: Action
+    status: ActionStatus
+    discord_message_id: str | None = None
+    expires_at: datetime
+    requested_at: datetime
+    decided_at: datetime | None = None
+    started_at: datetime | None = None
+    finished_at: datetime | None = None
+    rollback_ref: str | None = None
+    error: str | None = None
 
 
 class IncidentStore:
@@ -174,6 +201,121 @@ class IncidentStore:
         ) as cursor:
             row = await cursor.fetchone()
         return datetime.fromisoformat(row[0]) if row is not None and row[0] else None
+
+
+    async def request_action(
+        self, incident_id: str, kind: Action, container: str, timeout_s: float
+    ) -> ActionRecord:
+        """ 승인 요청을 적는다. 이 사건에 이미 적어 둔 조치가 있으면 새로 적지 않고 그것을 준다 """
+        now = now_utc()
+        await self._conn.execute(
+            """
+            INSERT INTO actions
+                (incident_id, container, kind, status, requested_at, expires_at)
+            SELECT :incident_id, :container, :kind, :status, :requested_at, :expires_at
+            WHERE NOT EXISTS (SELECT 1 FROM actions WHERE incident_id = :incident_id)
+            """,
+            {
+                "incident_id": incident_id,
+                "container": container,
+                "kind": kind,
+                "status": ActionStatus.AWAITING,
+                "requested_at": now.isoformat(),
+                "expires_at": (now + timedelta(seconds=timeout_s)).isoformat(),
+            },
+        )
+        await self._conn.commit()
+        action = await self.get_action(incident_id)
+        assert action is not None  # 방금 넣었거나 이미 있었다
+        return action
+
+
+    async def get_action(self, incident_id: str) -> ActionRecord | None:
+        async with self._conn.execute(
+            "SELECT * FROM actions WHERE incident_id = ?", (incident_id,)
+        ) as cursor:
+            row = await cursor.fetchone()
+        return ActionRecord.model_validate(dict(row)) if row is not None else None
+
+
+    async def set_action_message(self, action_id: int, message_id: str) -> None:
+        """ 승인 버튼이 달린 디스코드 메시지. 나중에 버튼을 끌 때 찾는다 """
+        await self._conn.execute(
+            "UPDATE actions SET discord_message_id = ? WHERE id = ?", (message_id, action_id)
+        )
+        await self._conn.commit()
+
+
+    async def decide_action(self, action_id: int, *, approved: bool) -> bool:
+        """ 승인이나 거절을 적는다. 이미 정해졌거나 기한이 지났으면 적지 않고 False """
+        now = now_utc().isoformat()
+        cursor = await self._conn.execute(
+            """
+            UPDATE actions SET status = ?, decided_at = ?
+             WHERE id = ? AND status = ? AND expires_at > ?
+            """,
+            (
+                ActionStatus.APPROVED if approved else ActionStatus.REJECTED,
+                now,
+                action_id,
+                ActionStatus.AWAITING,
+                now,
+            ),
+        )
+        await self._conn.commit()
+        return cursor.rowcount == 1
+
+
+    async def expire_actions(self) -> list[ActionRecord]:
+        """ 기한이 지난 승인 요청을 모두 만료로 바꾸고, 바꾼 것을 돌려준다 """
+        now = now_utc().isoformat()
+        async with self._conn.execute(
+            """
+            UPDATE actions SET status = ?, decided_at = ?
+             WHERE status = ? AND expires_at <= ?
+            RETURNING *
+            """,
+            (ActionStatus.EXPIRED, now, ActionStatus.AWAITING, now),
+        ) as cursor:
+            rows = await cursor.fetchall()
+        await self._conn.commit()
+        return [ActionRecord.model_validate(dict(row)) for row in rows]
+
+
+    async def start_action(self, action_id: int) -> bool:
+        """ 실행을 시작한다고 적는다. 승인된 조치가 아니면 False. False 면 실행하면 안 된다 """
+        cursor = await self._conn.execute(
+            "UPDATE actions SET status = ?, started_at = ? WHERE id = ? AND status = ?",
+            (ActionStatus.RUNNING, now_utc().isoformat(), action_id, ActionStatus.APPROVED),
+        )
+        await self._conn.commit()
+        return cursor.rowcount == 1
+
+
+    async def block_action(self, action_id: int, reason: str) -> None:
+        """ 승인은 받았지만 실행하지 않기로 했다고 적는다 """
+        await self._conn.execute(
+            "UPDATE actions SET status = ?, error = ? WHERE id = ? AND status = ?",
+            (ActionStatus.BLOCKED, reason, action_id, ActionStatus.APPROVED),
+        )
+        await self._conn.commit()
+
+
+    async def finish_action(self, action_id: int, result: ActionResult) -> None:
+        await self._conn.execute(
+            """
+            UPDATE actions SET status = ?, finished_at = ?, error = ?
+             WHERE id = ? AND status = ?
+            """,
+            (
+                ActionStatus.SUCCEEDED if result.ok else ActionStatus.FAILED,
+                now_utc().isoformat(),
+                result.error,
+                action_id,
+                ActionStatus.RUNNING,
+            ),
+        )
+        await self._conn.commit()
 
 
 def _to_record(row: aiosqlite.Row) -> IncidentRecord:

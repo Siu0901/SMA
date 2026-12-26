@@ -92,6 +92,20 @@ class Action(StrEnum):
     REBUILD = "rebuild"
 
 
+class ActionStatus(StrEnum):
+    """ 조치가 지금 어디까지 갔는가. actions.status 에 들어가는 값 """
+
+    AWAITING = "awaiting"
+    APPROVED = "approved"
+    REJECTED = "rejected"
+    EXPIRED = "expired"
+    BLOCKED = "blocked"  # 승인은 받았지만 실행 직전 검사에서 막혔다
+    RUNNING = "running"
+    SUCCEEDED = "succeeded"
+    FAILED = "failed"
+    ROLLED_BACK = "rolled_back"
+
+
 class Conclusion(BaseModel):
     """ 장애 진단 결과 """
 

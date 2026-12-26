@@ -1,9 +1,17 @@
 import asyncio
 import logging
+from typing import Protocol
 
 import discord
 
 log = logging.getLogger(__name__)
+
+
+class Decide(Protocol):
+    """ 승인 요청에 대한 답을 받는 함수. 받아들였으면 True """
+
+    async def __call__(self, incident_id: str, *, approved: bool) -> bool:
+        ...
 
 
 class Bot(discord.Client):
@@ -11,6 +19,7 @@ class Bot(discord.Client):
         super().__init__(intents=discord.Intents.default())
         self.owner: discord.User | None = None
         self._owner_ready = asyncio.Event()
+        self.decide: Decide | None = None
 
 
     async def setup_hook(self) -> None:
