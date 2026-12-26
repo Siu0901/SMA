@@ -163,6 +163,19 @@ class IncidentStore:
         await self._conn.commit()
 
 
+    async def last_action_at(self, container: str) -> datetime | None:
+        """ 이 컨테이너에 마지막으로 조치한 시각. 실패한 조치도 센다. 실행한 적이 없으면 None """
+        async with self._conn.execute(
+            """
+            SELECT MAX(COALESCE(finished_at, started_at)) FROM actions
+             WHERE container = ? AND started_at IS NOT NULL
+            """,
+            (container,),
+        ) as cursor:
+            row = await cursor.fetchone()
+        return datetime.fromisoformat(row[0]) if row is not None and row[0] else None
+
+
 def _to_record(row: aiosqlite.Row) -> IncidentRecord:
     data = dict(row)
     data["observed"] = json.loads(data["observed"])

@@ -48,6 +48,7 @@ async def run(config: Config) -> None:
             notifier,
             docker,
             Llm(build_model(config), config.model, AuditStore(conn)),
+            action_cooldown_s=config.action_cooldown_s,
             secrets=[
                 config.discord_token.get_secret_value(),
                 config.llm_api_key.get_secret_value(),

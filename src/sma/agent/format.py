@@ -11,7 +11,7 @@ _ACTION_NAMES = {
 }
 
 
-def format_conclusion(incident: Incident, conclusion: Conclusion | None) -> str:
+def format_conclusion(incident: Incident, conclusion: Conclusion | None, blocked: str | None = None) -> str:
     title = f"🔍 진단 결과: {describe(incident)}"
     if conclusion is None:
         return f"{title}\n\nLLM 을 부르지 못해 원인을 파악하지 못했습니다. 직접 확인이 필요합니다."
@@ -21,7 +21,10 @@ def format_conclusion(incident: Incident, conclusion: Conclusion | None) -> str:
         parts.append(f"**근거**\n{_code_block(conclusion.evidence)}")
     if conclusion.needs_investigation:
         parts.append("이 자료만으로는 어떻게 고칠지 정하지 못했습니다. 직접 확인이 필요합니다.")
-    elif conclusion.action != Action.NONE and conclusion.target:
+    elif blocked:
+        name = _ACTION_NAMES[conclusion.action]
+        parts.append(f"**진행하지 않은 조치**\n{name}: {blocked}\n직접 확인이 필요합니다.")
+    elif conclusion.proposes_action:
         parts.append(f"**제안하는 조치**\n{_proposal(conclusion)}")
     if conclusion.manual_fix:
         parts.append(f"**직접 하실 일**\n{conclusion.manual_fix}")
