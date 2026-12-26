@@ -109,3 +109,15 @@ class Conclusion(BaseModel):
         description="조치하는 동안 멈추는 것과 예상 시간. 조치가 none 이면 null"
     )
     manual_fix: str | None = Field(description="사람이 직접 해야 하는 일. 없으면 null")
+
+
+class ActionResult(BaseModel):
+    """ 조치를 실행한 결과 """
+
+    model_config = ConfigDict(frozen=True)
+
+    action: Action
+    target: str
+    ok: bool
+    duration_s: float
+    error: str | None = None
