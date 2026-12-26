@@ -68,6 +68,11 @@ class DockerClient:
         return "".join(chunks)
 
 
+    async def restart(self, name: str) -> None:
+        container = await self._docker.containers.get(name)
+        await container.restart()
+
+
     async def events(self) -> AsyncIterator[dict[str, Any]]:
         """
         컨테이너에 일어나는 일을 실시간으로 하나씩 내놓는다.
