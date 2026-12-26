@@ -59,7 +59,8 @@ class RecoveryWatcher:
                 continue
             # 알림을 먼저 보낸다. 보내다 실패하면 횟수가 남아 있어 다음 확인 때 다시 보낸다
             await self._notifier.report(
-                f"🟢 정상으로 돌아왔습니다\n앞서 알린 문제: {describe(incident)}"
+                f"🟢 정상으로 돌아왔습니다\n앞서 알린 문제: {describe(incident)}",
+                incident.id,
             )
             await self._incidents.mark_recovered(incident.id)
             del self._oks[incident.id]
