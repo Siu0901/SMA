@@ -8,14 +8,17 @@ import discord
 from sma.models import Source
 from sma.recovery import RecoveryWatcher
 from sma.config import Config, load
+from sma.errors import ConfigError, SmaError
+from sma.runtime.docker import DockerClient
+from sma.agent.incident import IncidentAgent
+from sma.llm import Llm, build_model
 from sma.detect.events import EventDetector
 from sma.detect.resources import ResourceDetector
 from sma.detect.ports import PortDetector
 from sma.discord.bot import Bot
 from sma.discord.notifier import DiscordNotifier
-from sma.dispatch import Dispatcher, notify_only
-from sma.errors import ConfigError, SmaError
-from sma.runtime.docker import DockerClient
+from sma.dispatch import Dispatcher
+from sma.store.audit import AuditStore
 from sma.store.db import connect
 from sma.store.incidents import IncidentStore
 from sma.store.baselines import BaselineStore
@@ -40,7 +43,17 @@ async def run(config: Config) -> None:
 
         incidents = IncidentStore(conn)
         notifier = DiscordNotifier(bot)
-        dispatcher = Dispatcher(incidents, notifier, notify_only(incidents, notifier))
+        agent = IncidentAgent(
+            incidents,
+            notifier,
+            docker,
+            Llm(build_model(config), config.model, AuditStore(conn)),
+            secrets=[
+                config.discord_token.get_secret_value(),
+                config.llm_api_key.get_secret_value(),
+            ],
+        )
+        dispatcher = Dispatcher(incidents, notifier, agent.handle)
         detector = EventDetector(
             docker,
             dispatcher.submit,
