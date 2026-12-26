@@ -110,6 +110,11 @@ class Conclusion(BaseModel):
     )
     manual_fix: str | None = Field(description="사람이 직접 해야 하는 일. 없으면 null")
 
+    @property
+    def proposes_action(self) -> bool:
+        """ 실행할 조치를 제안했는가 """
+        return not self.needs_investigation and self.action != Action.NONE
+
 
 class ActionResult(BaseModel):
     """ 조치를 실행한 결과 """
