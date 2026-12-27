@@ -12,7 +12,7 @@ from langgraph.types import Command, interrupt
 from sma import policy
 from sma.actions.restart import restart
 from sma.agent.evidence import collect
-from sma.agent.format import format_action, format_conclusion
+from sma.agent.format import format_acting, format_action, format_conclusion
 from sma.agent.prompts import ASSESS_PROMPT
 from sma.agent.state import IncidentState
 from sma.agent.verify import verify
@@ -253,6 +253,10 @@ class IncidentAgent:
         if not await self._incidents.start_action(action.id):
             return
         await self._incidents.set_stage(action.incident_id, Stage.ACTING)
+        try:
+            await self._notifier.report(format_acting(action), action.incident_id)
+        except Exception:
+            log.exception("조치 시작 알림을 보내지 못했다: %s", action.incident_id)
         result = await _ACTIONS[action.kind](self._docker, action.container)
         await self._incidents.finish_action(action.id, result)
 

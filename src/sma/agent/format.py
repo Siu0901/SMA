@@ -37,6 +37,13 @@ def format_conclusion(
     return "\n\n".join(parts)
 
 
+def format_acting(action: ActionRecord) -> str:
+    return (
+        f"🔧 `{action.container}` 컨테이너 {_ACTION_NAMES[action.kind]}: 진행하고 있습니다\n"
+        "끝나면 정상인지 확인해서 알려 드리겠습니다. 보통 30초, 길면 2분 넘게 걸립니다."
+    )
+
+
 def format_action(
     action: ActionRecord,
     incident: Incident,
