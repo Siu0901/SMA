@@ -101,6 +101,10 @@ class Dispatcher:
     async def _handle(self, incident: Incident) -> None:
         try:
             await self._handler(incident)
+            record = await self._incidents.get(incident.id)
+            if record is not None and record.outcome == Outcome.RECOVERED:
+                # 고쳤다고 알렸다. 곧바로 또 죽으면 반복이 아니라 새 사건으로 다뤄야 한다
+                self._last_seen.pop((incident.container, incident.kind), None)
         except asyncio.CancelledError:
             raise  # 프로세스가 꺼지는 중. 사건은 진행 중으로 남겨 다음에 이어 간다
         except Exception:
