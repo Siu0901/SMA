@@ -1,6 +1,6 @@
 import asyncio
 import logging
-from collections.abc import Awaitable, Callable, Iterable
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 from typing import Any
 from weakref import WeakValueDictionary
 
@@ -15,6 +15,8 @@ from sma.agent.evidence import collect
 from sma.agent.format import format_action, format_conclusion
 from sma.agent.prompts import ASSESS_PROMPT
 from sma.agent.state import IncidentState
+from sma.agent.verify import verify
+from sma.recovery import Check
 from sma.dispatch import describe
 from sma.llm import Llm, LlmError
 from sma.models import (
@@ -24,6 +26,7 @@ from sma.models import (
     Conclusion,
     Incident,
     Outcome,
+    Source,
     Stage,
     now_utc,
 )
@@ -38,7 +41,7 @@ _ACTIONS: dict[Action, Callable[[DockerClient, str], Awaitable[ActionResult]]] =
     Action.RESTART: restart,
 }
 
-# 조치가 끝난 상태에 따른 사건의 결과. 실행했어도 정상인지는 아직 모르므로 recovered 로 적지 않는다
+# 조치를 실행하지 않고 끝난 사건의 결과
 _OUTCOMES = {
     ActionStatus.REJECTED: Outcome.REJECTED,
     ActionStatus.EXPIRED: Outcome.EXPIRED,
@@ -54,6 +57,7 @@ class IncidentAgent:
         docker: DockerClient,
         llm: Llm,
         checkpointer: BaseCheckpointSaver[str],
+        checks: Mapping[Source, Check],
         action_cooldown_s: float,
         approval_timeout_s: float,
         secrets: Iterable[str] = (),
@@ -62,6 +66,7 @@ class IncidentAgent:
         self._notifier = notifier
         self._docker = docker
         self._llm = llm
+        self._checks = checks  # 사건을 만든 곳(source) → 그 감지기의 확인 함수
         self._action_cooldown_s = action_cooldown_s
         self._approval_timeout_s = approval_timeout_s
         self._secrets = list(secrets)
@@ -77,6 +82,7 @@ class IncidentAgent:
         graph.add_node("request_approval", self._request_approval)
         graph.add_node("wait_approval", self._wait_approval)
         graph.add_node("act", self._act)
+        graph.add_node("verify", self._verify)
         graph.add_node("report_action", self._report_action)
 
         graph.add_edge(START, "collect")
@@ -90,7 +96,8 @@ class IncidentAgent:
         graph.add_conditional_edges(
             "wait_approval", self._after_approval, ["act", "report_action"]
         )
-        graph.add_edge("act", "report_action")
+        graph.add_conditional_edges("act", self._after_act, ["verify", "report_action"])
+        graph.add_edge("verify", "report_action")
         graph.add_edge("report_action", END)
         self._graph = graph.compile(checkpointer=checkpointer)
 
@@ -100,7 +107,6 @@ class IncidentAgent:
         사건을 갈 수 있는 데까지 진행한다. 끝나거나 승인을 기다려야 하면 돌아온다.
         처음이면 시작하고, 하던 사건이면 멈춘 곳부터 이어 가므로 여러 번 불러도 된다
         """
-        # 멈추기 직전에 버튼을 누르면 같은 사건이 두 번 불린다. 앞의 것이 멈춘 뒤에 이어 간다
         async with self._locks.setdefault(incident.id, asyncio.Lock()):
             config: RunnableConfig = {"configurable": {"thread_id": incident.id}}
             saved = await self._graph.aget_state(config)
@@ -203,7 +209,6 @@ class IncidentAgent:
 
 
     async def _wait_approval(self, state: IncidentState) -> dict[str, Any]:
-        # 여기서 그래프가 멈춘다. 이어 갈 때는 이 함수를 처음부터 다시 실행하고, 이 줄을 지나간다
         interrupt("승인 대기")
         action = await self._get_action(state)
         return {"approved": action.status == ActionStatus.APPROVED}
@@ -234,6 +239,11 @@ class IncidentAgent:
         return {}
 
 
+    async def _after_act(self, state: IncidentState) -> str:
+        action = await self._get_action(state)
+        return "verify" if action.status == ActionStatus.SUCCEEDED else "report_action"
+
+
     async def _execute(self, action: ActionRecord, conclusion: Conclusion) -> None:
         # 승인을 기다리는 동안 컨테이너가 지워졌거나, 다른 사건이 먼저 조치했을 수 있다
         blocked = await self._blocked_reason(conclusion)
@@ -247,12 +257,25 @@ class IncidentAgent:
         await self._incidents.finish_action(action.id, result)
 
 
+    async def _verify(self, state: IncidentState) -> dict[str, Any]:
+        incident = state["incident"]
+        await self._incidents.set_stage(incident.id, Stage.VERIFYING)
+        result = await verify(self._checks[incident.source], incident)
+        log.info("조치 후 확인: %s 정상=%s %s", incident.id, result.ok, result.observed)
+        return {"verified": result}
+
+
     async def _report_action(self, state: IncidentState) -> dict[str, Any]:
         action = await self._get_action(state)
+        verified = state.get("verified")
         if action.status == ActionStatus.EXPIRED and action.discord_message_id is not None:
             await self._notifier.close_approval(action.discord_message_id)
-        await self._notifier.report(format_action(action), action.incident_id)
-        outcome = _OUTCOMES.get(action.status, Outcome.HANDED_OFF)
+        text = format_action(action, state["incident"], verified)
+        await self._notifier.report(text, action.incident_id)
+        if verified is not None and verified.ok:
+            outcome = Outcome.RECOVERED
+        else:
+            outcome = _OUTCOMES.get(action.status, Outcome.HANDED_OFF)
         await self._incidents.close(action.incident_id, outcome)
         return {}
 

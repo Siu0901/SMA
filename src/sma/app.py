@@ -9,7 +9,7 @@ from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 
 from sma.models import Source
-from sma.recovery import RecoveryWatcher
+from sma.recovery import RecoveryWatcher, Check
 from sma.config import Config, load
 from sma.errors import ConfigError, SmaError
 from sma.runtime.docker import DockerClient
@@ -50,6 +50,7 @@ async def run(config: Config) -> None:
 
         incidents = IncidentStore(conn)
         notifier = DiscordNotifier(bot)
+        checks: dict[Source, Check] = {}
         agent = IncidentAgent(
             incidents,
             notifier,
@@ -59,6 +60,7 @@ async def run(config: Config) -> None:
                 checkpoints,
                 serde=JsonPlusSerializer(allowed_msgpack_modules=SAVED_TYPES)
             ),
+            checks,
             action_cooldown_s=config.action_cooldown_s,
             approval_timeout_s=config.approval_timeout_s,
             secrets=[
@@ -88,14 +90,17 @@ async def run(config: Config) -> None:
             slow_factor=config.slow_factor,
             slow_consecutive=config.slow_consecutive,
         )
-        recovery = RecoveryWatcher(
-            incidents,
-            notifier,
+        checks.update(
             {
                 Source.DOCKER_EVENT: detector.check,
                 Source.RESOURCE: resources.check,
                 Source.PORT: ports.check,
-            },
+            }
+        )
+        recovery = RecoveryWatcher(
+            incidents,
+            notifier,
+            checks,
             config.detect_interval_s,
             confirm_count=config.recovery_confirm_count,
             watch_hours=config.recovery_watch_hours,
