@@ -116,6 +116,7 @@ class EventDetector:
             "health": health,
             "exit_code": state["ExitCode"],
             "oom_killed": state["OOMKilled"],
+            "started_at": state["StartedAt"],
         }
         # 헬스체크가 있으면 healthy 가 될 때까지 기다린다. 켜지는 중(starting)은 아직 정상이 아니다
         ok = state["Status"] == "running" and health in (None, "healthy")
