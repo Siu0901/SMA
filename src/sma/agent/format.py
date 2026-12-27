@@ -1,6 +1,6 @@
 from sma.dispatch import describe
 from sma.store.incidents import ActionRecord
-from sma.models import Action, ActionStatus, Conclusion, Incident
+from sma.models import Action, ActionStatus, CheckResult, Conclusion, Incident, Kind
 
 EVIDENCE_LINES = 5
 EVIDENCE_CHARS = 200  # 근거 한 줄의 최대 길이
@@ -37,12 +37,30 @@ def format_conclusion(
     return "\n\n".join(parts)
 
 
-def format_action(action: ActionRecord) -> str:
+def format_acting(action: ActionRecord) -> str:
+    return (
+        f"🔧 `{action.container}` 컨테이너 {_ACTION_NAMES[action.kind]}: 진행하고 있습니다\n"
+        "끝나면 정상인지 확인해서 알려 드리겠습니다. 보통 30초, 길면 2분 넘게 걸립니다."
+    )
+
+
+def format_action(
+    action: ActionRecord,
+    incident: Incident,
+    verified: CheckResult | None = None,  # 조치 후 확인한 결과. 실행하지 못했으면 None
+) -> str:
     """ 조치가 어떻게 끝났는지 알리는 글 """
     name = f"`{action.container}` 컨테이너 {_ACTION_NAMES[action.kind]}"
     match action.status:
+        case ActionStatus.SUCCEEDED if verified is not None and verified.ok:
+            return f"✅ {name}: 정상으로 돌아왔습니다\n해결된 문제: {describe(incident)}"
         case ActionStatus.SUCCEEDED:
-            return f"🔧 {name}: 실행했습니다\n정상으로 돌아왔는지 확인되면 다시 알려 드리겠습니다."
+            seen = _describe_check(incident, verified)
+            return (
+                f"⚠️ {name}: 실행했지만 해결되지 않았습니다\n\n"
+                f"**지금 상태**\n{seen}\n\n"
+                "직접 확인이 필요합니다. 나중에 정상으로 돌아오면 알려 드리겠습니다."
+            )
         case ActionStatus.REJECTED:
             return f"🔧 {name}: 거절하셔서 실행하지 않았습니다"
         case ActionStatus.EXPIRED:
@@ -51,6 +69,33 @@ def format_action(action: ActionRecord) -> str:
             return f"⚠️ {name}: 실행하지 않았습니다\n{action.error}"
         case _:
             return f"⚠️ {name}: 실패했습니다\n{action.error}\n직접 확인이 필요합니다."
+
+
+def _describe_check(incident: Incident, verified: CheckResult | None) -> str:
+    """ 조치한 뒤에도 정상이 아닌 대상이 지금 어떤 상태인지 """
+    seen = verified.observed if verified is not None else {}
+    if not seen:
+        return "상태를 읽지 못했습니다."
+    if incident.kind in (Kind.PORT_DOWN, Kind.PORT_SLOW):
+        port = f"`{incident.container}` 컨테이너의 {incident.observed.get('container_port')}번 포트"
+        if seen.get("ms") is None:
+            return f"{port}가 응답하지 않습니다."
+        return f"{port}의 응답이 {seen['ms']}ms 걸립니다."
+    if "percent" in seen:
+        return f"사용률이 {seen['percent']}%입니다."
+
+    name = f"`{incident.container}` 컨테이너"
+    match seen.get("status"), seen.get("health"):
+        case "removed", _:
+            return f"{name}가 서버에 없습니다."
+        case "running", "starting":
+            return f"{name}가 켜졌지만 아직 준비가 끝나지 않았습니다."
+        case "running", "unhealthy":
+            return f"{name}가 켜졌지만 헬스체크가 실패하고 있습니다."
+        case ("running" | "restarting"), _:
+            return f"{name}가 켜졌다 꺼지기를 반복하고 있습니다."
+        case _:
+            return f"{name}가 꺼져 있습니다 (종료 코드 {seen.get('exit_code')})."
 
 
 def _proposal(conclusion: Conclusion, approval_timeout_s: float | None) -> str:
