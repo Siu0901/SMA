@@ -68,6 +68,23 @@ class DockerClient:
         return "".join(chunks)
 
 
+    async def changes(self, name: str) -> list[dict[str, Any]] | None:
+        """
+        이미지와 달라진 파일들. Kind 는 0 바뀜, 1 추가, 2 지워짐. 볼륨 안의 파일은 나오지 않는다.
+        그런 컨테이너가 없으면 None
+        """
+        try:
+            # aiodocker 에 이 요청을 보내는 함수가 없어 주소로 직접 보낸다
+            found: list[dict[str, Any]] | None = await self._docker._query_json(
+                f"containers/{name}/changes"
+            )
+        except aiodocker.DockerError as e:
+            if e.status == 404:
+                return None
+            raise
+        return found or []
+
+
     async def restart(self, name: str) -> None:
         container = await self._docker.containers.get(name)
         await container.restart()
