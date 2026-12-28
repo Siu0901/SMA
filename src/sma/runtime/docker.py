@@ -73,6 +73,44 @@ class DockerClient:
         await container.restart()
 
 
+    async def create(self, name: str, config: dict[str, Any]) -> str:
+        """ 컨테이너를 만들고 ID 를 돌려준다. 켜지는 않는다 """
+        container = await self._docker.containers.create(config, name=name)
+        return container.id
+
+
+    async def start(self, name: str) -> None:
+        await self._docker.containers.container(name).start()
+
+
+    async def stop(self, name: str) -> None:
+        await self._docker.containers.container(name).stop()
+
+
+    async def rename(self, name: str, new_name: str) -> None:
+        await self._docker.containers.container(name).rename(new_name)
+
+
+    async def remove(self, name: str) -> None:
+        """ 켜져 있어도 지운다. 볼륨은 남긴다. 이미 없으면 아무 일도 하지 않는다 """
+        try:
+            await self._docker.containers.container(name).delete(force=True)
+        except aiodocker.DockerError as e:
+            if e.status != 404:
+                raise
+
+
+    async def image_id(self, name: str) -> str | None:
+        """ 이 이름이 지금 가리키는 이미지의 ID. 그런 이미지가 없으면 None """
+        try:
+            image: dict[str, Any] = await self._docker.images.inspect(name)
+        except aiodocker.DockerError as e:
+            if e.status == 404:
+                return None
+            raise
+        return str(image["Id"])
+
+
     async def events(self) -> AsyncIterator[dict[str, Any]]:
         """
         컨테이너에 일어나는 일을 실시간으로 하나씩 내놓는다.
