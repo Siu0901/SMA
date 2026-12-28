@@ -16,6 +16,7 @@ log = logging.getLogger(__name__)
 LOG_LINES = 200
 LOG_CHARS = 10_000
 HEALTH_CHARS = 500
+CHANGED_FILES = 20  # 이미지와 달라진 파일을 종류마다 몇 개까지 적는가
 READ_TIMEOUT_S = 15.0  # 자료 하나를 읽는 제한 시간
 
 # 도커가 로그 줄 앞에 붙이는 시각의 소수점 아래. 2026-12-23T01:02:03.123456789Z
@@ -27,6 +28,7 @@ async def collect(incident: Incident, docker: DockerClient, known: Iterable[str]
     if incident.container is not None:
         sections.append(("컨테이너 상태", _container(docker, incident.container)))
         sections.append(("로그 끝부분", _logs(docker, incident.container)))
+        sections.append(("이미지와 달라진 파일", _changes(docker, incident.container)))
     sections.append(("전체 컨테이너", _all_containers(docker)))
     sections.append(("서버 자원", _server()))
 
@@ -110,6 +112,21 @@ async def _logs(docker: DockerClient, name: str) -> str:
     if text is None:
         return "(컨테이너가 없음. 이미 지워졌다)"
     return _FRACTION.sub(r"\1Z", text).strip() or "(로그가 비어 있음)"
+
+
+async def _changes(docker: DockerClient, name: str) -> str:
+    changes = await docker.changes(name)
+    if changes is None:
+        return "(컨테이너가 없음. 이미 지워졌다)"
+    # 파일 하나가 달라지면 그 위의 폴더들도 바뀐 것으로 나온다. 폴더는 빼고 파일만 남긴다
+    parents = {str(p) for c in changes for p in Path(c["Path"]).parents}
+    lines = []
+    for kind, title in ((2, "지워짐"), (0, "바뀜"), (1, "추가됨")):
+        paths = sorted(c["Path"] for c in changes if c["Kind"] == kind and c["Path"] not in parents)
+        if paths:
+            more = f" 외 {len(paths) - CHANGED_FILES}개" if len(paths) > CHANGED_FILES else ""
+            lines.append(f"{title}: {', '.join(paths[:CHANGED_FILES])}{more}")
+    return "\n".join(lines) or "(없음)"
 
 
 async def _all_containers(docker: DockerClient) -> str:
