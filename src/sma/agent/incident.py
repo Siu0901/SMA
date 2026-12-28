@@ -11,6 +11,7 @@ from langgraph.types import Command, interrupt
 
 from sma import policy
 from sma.actions.restart import restart
+from sma.actions.recreate import recreate, remove_old, restore_old
 from sma.agent.evidence import collect
 from sma.agent.format import format_acting, format_action, format_conclusion
 from sma.agent.prompts import ASSESS_PROMPT
@@ -39,6 +40,7 @@ log = logging.getLogger(__name__)
 # 지금 실행할 수 있는 조치. 여기 없는 조치는 승인을 요청하지 않고 제안만 보낸다
 _ACTIONS: dict[Action, Callable[[DockerClient, str], Awaitable[ActionResult]]] = {
     Action.RESTART: restart,
+    Action.RECREATE: recreate,
 }
 
 # 조치를 실행하지 않고 끝난 사건의 결과
@@ -83,6 +85,7 @@ class IncidentAgent:
         graph.add_node("wait_approval", self._wait_approval)
         graph.add_node("act", self._act)
         graph.add_node("verify", self._verify)
+        graph.add_node("settle", self._settle)
         graph.add_node("report_action", self._report_action)
 
         graph.add_edge(START, "collect")
@@ -96,8 +99,9 @@ class IncidentAgent:
         graph.add_conditional_edges(
             "wait_approval", self._after_approval, ["act", "report_action"]
         )
-        graph.add_conditional_edges("act", self._after_act, ["verify", "report_action"])
-        graph.add_edge("verify", "report_action")
+        graph.add_conditional_edges("act", self._after_act, ["verify", "settle", "report_action"])
+        graph.add_edge("verify", "settle")
+        graph.add_edge("settle", "report_action")
         graph.add_edge("report_action", END)
         self._graph = graph.compile(checkpointer=checkpointer)
 
@@ -241,7 +245,9 @@ class IncidentAgent:
 
     async def _after_act(self, state: IncidentState) -> str:
         action = await self._get_action(state)
-        return "verify" if action.status == ActionStatus.SUCCEEDED else "report_action"
+        if action.status == ActionStatus.SUCCEEDED:
+            return "verify"
+        return "settle" if action.status == ActionStatus.FAILED else "report_action"
 
 
     async def _execute(self, action: ActionRecord, conclusion: Conclusion) -> None:
@@ -250,7 +256,11 @@ class IncidentAgent:
         if blocked:
             await self._incidents.block_action(action.id, blocked)
             return
-        if not await self._incidents.start_action(action.id):
+        rollback_ref: str | None = None
+        if action.kind == Action.RECREATE:
+            info = await self._docker.inspect(action.container)
+            rollback_ref = info["Id"] if info is not None else None
+        if not await self._incidents.start_action(action.id, rollback_ref):
             return
         await self._incidents.set_stage(action.incident_id, Stage.ACTING)
         try:
@@ -269,12 +279,45 @@ class IncidentAgent:
         return {"verified": result}
 
 
+    async def _settle(self, state: IncidentState) -> dict[str, Any]:
+        """ 재생성을 마무리한다. 정상이면 옛 컨테이너를 지우고, 아니면 옛것으로 되돌린다 """
+        action = await self._get_action(state)
+        # 되돌리기를 마친 직후 프로그램이 꺼져 이 단계를 다시 실행하는 것이면 또 하지 않는다
+        if action.rollback_ref is None or action.status == ActionStatus.ROLLED_BACK:
+            return {}
+        verified = state.get("verified")
+        async with self._acting:
+            if verified is not None and verified.ok:
+                try:
+                    await remove_old(self._docker, action.rollback_ref)
+                except Exception:
+                    log.exception("옛 컨테이너를 지우지 못했다: %s", action.container)
+                    return {"leftover": True}
+                return {}
+            try:
+                await restore_old(self._docker, action.container, action.rollback_ref)
+            except Exception as e:
+                log.exception("되돌리지 못했다: %s", action.container)
+                reason = (
+                    f"원래 컨테이너로 되돌리지 못했습니다 ({type(e).__name__}: {e})\n"
+                    f"`{action.container}-old-` 로 시작하는 원래 컨테이너가 남아 있을 수 있습니다."
+                )
+                if action.error:
+                    reason = f"{action.error}\n{reason}"
+                await self._incidents.finish_rollback(action.id, reason)
+                return {}
+        await self._incidents.finish_rollback(action.id)
+        return {}
+
+
     async def _report_action(self, state: IncidentState) -> dict[str, Any]:
         action = await self._get_action(state)
         verified = state.get("verified")
         if action.status == ActionStatus.EXPIRED and action.discord_message_id is not None:
             await self._notifier.close_approval(action.discord_message_id)
-        text = format_action(action, state["incident"], verified)
+        text = format_action(
+            action, state["incident"], verified, leftover=state.get("leftover", False)
+        )
         await self._notifier.report(text, action.incident_id)
         if verified is not None and verified.ok:
             outcome = Outcome.RECOVERED

@@ -282,11 +282,23 @@ class IncidentStore:
         return [ActionRecord.model_validate(dict(row)) for row in rows]
 
 
-    async def start_action(self, action_id: int) -> bool:
-        """ 실행을 시작한다고 적는다. 승인된 조치가 아니면 False. False 면 실행하면 안 된다 """
+    async def start_action(self, action_id: int, rollback_ref: str | None = None) -> bool:
+        """
+        실행을 시작한다고 적는다. 승인된 조치가 아니면 False. False 면 실행하면 안 된다.
+        rollback_ref 는 되돌릴 때 쓸 옛 컨테이너 ID 다. 도중에 꺼져도 되돌릴 수 있게 미리 적는다
+        """
         cursor = await self._conn.execute(
-            "UPDATE actions SET status = ?, started_at = ? WHERE id = ? AND status = ?",
-            (ActionStatus.RUNNING, now_utc().isoformat(), action_id, ActionStatus.APPROVED),
+            """
+            UPDATE actions SET status = ?, started_at = ?, rollback_ref = ?
+             WHERE id = ? AND status = ?
+            """,
+            (
+                ActionStatus.RUNNING,
+                now_utc().isoformat(),
+                rollback_ref,
+                action_id,
+                ActionStatus.APPROVED,
+            ),
         )
         await self._conn.commit()
         return cursor.rowcount == 1
@@ -313,6 +325,23 @@ class IncidentStore:
                 result.error,
                 action_id,
                 ActionStatus.RUNNING,
+            ),
+        )
+        await self._conn.commit()
+
+
+    async def finish_rollback(self, action_id: int, error: str | None = None) -> None:
+        await self._conn.execute(
+            """
+            UPDATE actions SET status = ?, error = COALESCE(?, error)
+             WHERE id = ? AND status IN (?, ?)
+            """,
+            (
+                ActionStatus.FAILED if error else ActionStatus.ROLLED_BACK,
+                error,
+                action_id,
+                ActionStatus.SUCCEEDED,
+                ActionStatus.FAILED,
             ),
         )
         await self._conn.commit()

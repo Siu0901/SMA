@@ -48,18 +48,37 @@ def format_action(
     action: ActionRecord,
     incident: Incident,
     verified: CheckResult | None = None,  # 조치 후 확인한 결과. 실행하지 못했으면 None
+    leftover: bool = False,  # 재생성한 뒤 옛 컨테이너를 지우지 못했는가
 ) -> str:
     """ 조치가 어떻게 끝났는지 알리는 글 """
     name = f"`{action.container}` 컨테이너 {_ACTION_NAMES[action.kind]}"
     match action.status:
         case ActionStatus.SUCCEEDED if verified is not None and verified.ok:
-            return f"✅ {name}: 정상으로 돌아왔습니다\n해결된 문제: {describe(incident)}"
+            text = f"✅ {name}: 정상으로 돌아왔습니다\n해결된 문제: {describe(incident)}"
+            if leftover:
+                text += (
+                    f"\n\n옛 컨테이너를 지우지 못했습니다. `{action.container}-old-` 로 시작하는 "
+                    "컨테이너를 직접 지워 주세요."
+                )
+            return text
         case ActionStatus.SUCCEEDED:
             seen = _describe_check(incident, verified)
             return (
                 f"⚠️ {name}: 실행했지만 해결되지 않았습니다\n\n"
                 f"**지금 상태**\n{seen}\n\n"
                 "직접 확인이 필요합니다. 나중에 정상으로 돌아오면 알려 드리겠습니다."
+            )
+        case ActionStatus.ROLLED_BACK if verified is not None:
+            seen = _describe_check(incident, verified)
+            return (
+                f"⚠️ {name}: 실행했지만 해결되지 않아 되돌렸습니다\n\n"
+                f"**되돌리기 전 상태**\n{seen}\n\n"
+                "지금은 원래 컨테이너입니다. 직접 확인이 필요합니다."
+            )
+        case ActionStatus.ROLLED_BACK:
+            return (
+                f"⚠️ {name}: 실패해서 되돌렸습니다\n{action.error}\n\n"
+                "지금은 원래 컨테이너입니다. 직접 확인이 필요합니다."
             )
         case ActionStatus.REJECTED:
             return f"🔧 {name}: 거절하셔서 실행하지 않았습니다"
@@ -102,6 +121,8 @@ def _proposal(conclusion: Conclusion, approval_timeout_s: float | None) -> str:
     lines = [f"`{conclusion.target}` 컨테이너 {_ACTION_NAMES[conclusion.action]}"]
     if conclusion.downtime:
         lines.append(f"멈추는 것: {conclusion.downtime}")
+    if conclusion.action == Action.RECREATE:
+        lines.append("사라지는 것: 볼륨이 아니라 컨테이너 안에만 저장된 파일")
     if approval_timeout_s is None:
         lines.append("아직 제가 실행할 수는 없어 직접 하셔야 합니다.")
     else:
@@ -113,6 +134,5 @@ def _proposal(conclusion: Conclusion, approval_timeout_s: float | None) -> str:
 
 
 def _code_block(lines: list[str]) -> str:
-    # 근거에 ``` 가 들어 있으면 코드 블록이 중간에 끝나 버린다
     short = [line.replace("```", "'''")[:EVIDENCE_CHARS] for line in lines[:EVIDENCE_LINES]]
     return "```\n" + "\n".join(short) + "\n```"
