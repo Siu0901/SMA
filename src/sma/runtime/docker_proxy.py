@@ -3,10 +3,12 @@ import re
 import shutil
 import tempfile
 from pathlib import Path
-
+from typing import Any
 import aiohttp
 from aiohttp import web
 from yarl import URL
+
+from sma.redact import MASK, redact
 
 DENIED = "읽기 전용이라 허용하지 않는 요청입니다"
 
@@ -22,6 +24,9 @@ _ALLOWED = re.compile(
     r")",
     re.ASCII,
 )
+# docker inspect 가 받는 답. 환경 변수와 실행 명령이 들어 있어 비밀값을 지우고 넘긴다
+_INSPECT = re.compile(r"(/v[\d.]+)?/(containers|images)/.+/json")
+
 _HEADERS = ("Content-Type", "Api-Version", "Ostype", "X-Docker-Container-Path-Stat")
 
 
@@ -70,12 +75,31 @@ class DockerProxy:
         url = URL(f"http://docker{request.raw_path}", encoded=True)
         async with self._client.request(request.method, url, allow_redirects=False) as answer:
             headers = {name: answer.headers[name] for name in _HEADERS if name in answer.headers}
+            if _INSPECT.fullmatch(path) and answer.status == 200:
+                # 명령이 받기 전에 지운다. 명령이 cut 으로 값만 잘라 내면 비밀값인지 알 수 없다
+                body = json.dumps(_hide(await answer.json())).encode()
+                return web.Response(body=body, headers=headers)
             response = web.StreamResponse(status=answer.status, headers=headers)
             await response.prepare(request)
             async for chunk in answer.content.iter_any():
                 await response.write(chunk)
             await response.write_eof()
             return response
+
+
+def _hide(data: Any, name: str = "") -> Any:
+    """ inspect 결과에서 비밀값을 지운다. 환경 변수는 1차 자료처럼 이름만 남긴다 """
+    if isinstance(data, dict):
+        return {key: _hide(value, key) for key, value in data.items()}
+    if isinstance(data, list):
+        if name == "Env":
+            pairs = (item.partition("=") for item in data)
+            return [f"{key}={MASK if value else ''}" for key, _, value in pairs]
+        if data and all(isinstance(item, str) for item in data):
+            # ["--requirepass", "값"] 처럼 나뉘어 있어서 한 줄로 이어 붙여야 값인지 안다
+            return redact("\t".join(data)).split("\t")
+        return [_hide(item) for item in data]
+    return redact(data) if isinstance(data, str) else data
 
 
 def _refuse(method: str) -> web.Response:

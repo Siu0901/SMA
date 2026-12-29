@@ -37,9 +37,10 @@ log = logging.getLogger(__name__)
 
 async def run(config: Config) -> None:
     docker = DockerClient()
+    docker_socket = docker.socket_path
     conn = await connect(config.db_path)
     checkpoints = await aiosqlite.connect(config.checkpoints_path)
-    proxy = DockerProxy(docker.socket_path)
+    proxy = DockerProxy(docker_socket)
     bot = Bot()
     try:
         # 연결 확인
