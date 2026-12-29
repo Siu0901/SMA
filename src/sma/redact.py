@@ -12,7 +12,11 @@ _SENSITIVE = (
     r"|(?<=[a-z0-9_.\-])key"
     r"|(?<![a-z])auth(?:orization)?(?![a-z]))"
 )
-_NAME = rf"[\w.\-]*{_SENSITIVE}[\w.\-]*"
+_NAME = rf"[\w.\-]*{_SENSITIVE}[\w.\-]*+"
+
+# 이름은 낱말의 처음에서만 찾는다. 낱말 중간마다 다시 찾으면 줄바꿈 없는 긴 글에서 몇 분씩 걸린다
+_START = r"(?<![\w.\-])"
+
 _VALUE = r"""(?:"[^"\n]*"|'[^'\n]*'|[^\s"',;&{}\[\]]+)"""
 
 # -----BEGIN PRIVATE KEY----- 부터 -----END PRIVATE KEY----- 까지 통째로
@@ -21,19 +25,21 @@ _PEM = re.compile(
 )
 
 # postgres://user:비밀번호@host 의 비밀번호
-_URL_PASSWORD = re.compile(r"(?i)(?P<head>[a-z][a-z0-9+.\-]*://[^\s:/@]*:)[^\s@/]+(?=@)")
+_URL_PASSWORD = re.compile(r"(?i)(?P<head>[a-z][a-z0-9+.\-]{0,30}://[^\s:/@]*:)[^\s@/]+(?=@)")
 
 # Authorization 헤더의 값: Bearer xxxxx, Basic xxxxx
 _AUTH_SCHEME = re.compile(r"(?i)\b(?P<scheme>bearer|basic)[ \t]+[A-Za-z0-9._~+/=\-]{8,}")
 
 # 명령줄 옵션: --password abc, --requirepass abc, redis.conf 의 `requirepass abc`
 _FLAG = re.compile(
-    rf"(?i)(?P<head>(?:--?{_NAME}|\brequirepass|\bmasterauth)[ \t]+)(?P<value>(?!-){_VALUE})"
+    rf"(?i)(?P<head>(?:{_START}--?{_NAME}|\brequirepass|\bmasterauth)[ \t]+)"
+    rf"(?P<value>(?!-){_VALUE})"
 )
 
-# NAME=값, NAME: 값, "NAME": "값". 값이 다음 줄로 넘어가지 않게 줄바꿈은 건너뛰지 않는다
+# NAME=값 처럼 붙어 있으면 환경 변수일 수 있다. 비밀번호에 , 나 & 가 있어도 끝까지 지운다
 _ASSIGNMENT = re.compile(
-    rf"""(?i)(?P<head>["']?{_NAME}["']?[ \t]*[=:](?!=)[ \t]*)(?P<value>{_VALUE})"""
+    rf"""(?i)(?P<head>["']?{_START}{_NAME}(?:(?P<env>=(?![=\s]))|["']?[ \t]*[=:](?!=)[ \t]*))"""
+    rf"""(?P<value>(?(env)(?:"[^"\n]*"|'[^'\n]*'|[^\s"']+)|{_VALUE}))"""
 )
 
 _SHAPES = re.compile(
