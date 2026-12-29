@@ -4,6 +4,7 @@ import signal
 import sys
 import aiosqlite
 import discord
+from pathlib import Path
 
 from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
@@ -12,30 +13,33 @@ from sma.models import Source
 from sma.recovery import RecoveryWatcher, Check
 from sma.config import Config, load
 from sma.errors import ConfigError, SmaError
-from sma.runtime.docker import DockerClient
-from sma.agent.incident import IncidentAgent
+from sma.cleanup import Cleaner
+from sma.dispatch import Dispatcher
 from sma.llm import Llm, build_model
+from sma.runtime.docker import DockerClient
+from sma.runtime.docker_proxy import DockerProxy
+from sma.runtime.sandbox import Sandbox
+from sma.agent.incident import IncidentAgent
+from sma.agent.state import SAVED_TYPES
 from sma.detect.events import EventDetector
 from sma.detect.resources import ResourceDetector
 from sma.detect.ports import PortDetector
 from sma.discord.bot import Bot
 from sma.discord.notifier import DiscordNotifier
 from sma.discord.views import connect_buttons
-from sma.dispatch import Dispatcher
 from sma.store.audit import AuditStore
 from sma.store.db import connect
 from sma.store.incidents import IncidentStore
 from sma.store.baselines import BaselineStore
-from sma.agent.state import SAVED_TYPES
-from sma.cleanup import Cleaner
 
 log = logging.getLogger(__name__)
 
 
 async def run(config: Config) -> None:
+    docker = DockerClient()
     conn = await connect(config.db_path)
     checkpoints = await aiosqlite.connect(config.checkpoints_path)
-    docker = DockerClient()
+    proxy = DockerProxy(docker.socket_path)
     bot = Bot()
     try:
         # 연결 확인
@@ -47,6 +51,16 @@ async def run(config: Config) -> None:
             await bot.login(config.discord_token.get_secret_value())
         except discord.LoginFailure as e:
             raise ConfigError("디스코드 봇 토큰이 틀렸다. SMA_DISCORD_TOKEN 을 확인한다.") from e
+
+        await proxy.start()
+        sandbox = Sandbox(
+            proxy.socket,
+            user=config.sandbox_user,
+            private=[Path(".env"), config.data_dir],
+            timeout_s=config.command_timeout_s,
+        )
+        await sandbox.check(docker.socket_path)
+        log.info("읽기 전용 실행기를 확인했다")
 
         incidents = IncidentStore(conn)
         notifier = DiscordNotifier(bot)
@@ -132,6 +146,7 @@ async def run(config: Config) -> None:
             await asyncio.gather(stop, *tasks, return_exceptions=True)
     finally:
         await bot.close()
+        await proxy.close()
         await docker.close()
         await checkpoints.close()
         await conn.close()

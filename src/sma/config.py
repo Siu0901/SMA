@@ -51,6 +51,7 @@ class Config(BaseSettings):
     max_steps: int = 15  # 넘으면 원인 불명
     command_timeout_s: float = 20.0
     output_limit_chars: int = 4000
+    sandbox_user: str = "sma-ro"  # 리눅스에서 LLM 의 명령을 실행할 읽기 전용 계정
 
     # 조치
     approval_timeout_s: int = 1800  # 답이 없으면 거절
