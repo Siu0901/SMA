@@ -9,7 +9,7 @@ Purpose = Literal["assess", "investigate"]
 
 
 class AuditStore:
-    """ LLM 호출 기록 """
+    """ LLM 호출과, LLM 이 실행한 명령의 기록. 덧붙이기만 한다 """
 
     def __init__(self, conn: aiosqlite.Connection) -> None:
         self._conn = conn
@@ -39,6 +39,30 @@ class AuditStore:
             (
                 incident_id, purpose, model, input_tokens, output_tokens, cost_usd,
                 duration_ms, prompt, response, error, now_utc().isoformat(),
+            ),
+        )
+        await self._conn.commit()
+
+
+    async def add_tool_call(
+        self,
+        *,
+        incident_id: str,
+        tool: str,
+        command: str,
+        exit_code: int | None,
+        duration_ms: int,
+        output: str,
+    ) -> None:
+        await self._conn.execute(
+            """
+            INSERT INTO tool_calls
+                (incident_id, tool, command, exit_code, duration_ms, output, called_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                incident_id, tool, command, exit_code, duration_ms, output,
+                now_utc().isoformat(),
             ),
         )
         await self._conn.commit()
