@@ -4,6 +4,9 @@ from dataclasses import dataclass
 from typing import Any
 
 import aiodocker
+import aiohttp
+
+from sma.errors import ConfigError
 
 # 감지에 쓰는 사건만 받는다. 헬스체크가 돌 때마다 나오는 exec 사건은 받지 않는다
 WATCHED_EVENTS = ["die", "oom", "kill", "stop", "start", "restart", "health_status", "destroy"]
@@ -32,6 +35,15 @@ class DockerClient:
         # url 을 비우면 aiodocker 가 현재 도커 컨텍스트와 DOCKER_HOST 를 보고 알아서 찾는다
         self._docker = aiodocker.Docker(url=url)
         self._events: Any = self._docker.events
+
+
+    @property
+    def socket_path(self) -> str:
+        """ 지금 접속한 도커의 소켓 파일 """
+        connector = self._docker.connector
+        if not isinstance(connector, aiohttp.UnixConnector):
+            raise ConfigError("도커에 소켓 파일로 접속해야 한다. DOCKER_HOST 를 확인한다.")
+        return connector.path
 
 
     async def close(self) -> None:
