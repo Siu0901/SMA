@@ -112,11 +112,11 @@ class Conclusion(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     # LLM 은 위에서부터 채운다. 근거와 원인을 먼저 적고 조치를 나중에 고르게 이 순서로 둔다
-    evidence: list[str] = Field(description="판단의 근거. 자료에 있는 줄이나 값을 그대로 옮긴다")
-    cause: str = Field(description="원인 설명. 세 문장 이내")
-    needs_investigation: bool = Field(
-        description="이 자료만으로 어떻게 고칠지 정할 수 없어 서버를 더 조사해야 하면 true"
+    evidence: list[str] = Field(description="원인을 보여 주는 줄이나 값. 기록에서 그대로 옮긴다")
+    cause: str = Field(
+        description="원인 설명. 세 문장 이내. 못 찾았으면 확인한 것과 아직 모르는 것"
     )
+    found: bool = Field(description="근거를 대고 원인을 말할 수 있으면 true. 추측뿐이면 false")
     action: Action = Field(description="제안할 조치")
     target: str | None = Field(description="조치할 컨테이너 이름. 조치가 none 이면 null")
     downtime: str | None = Field(
@@ -127,22 +127,7 @@ class Conclusion(BaseModel):
     @property
     def proposes_action(self) -> bool:
         """ 실행할 조치를 제안했는가 """
-        return not self.needs_investigation and self.action != Action.NONE
-
-
-class Finding(BaseModel):
-    """ 서버를 조사한 결과 """
-
-    model_config = ConfigDict(frozen=True)
-
-    evidence: list[str] = Field(
-        description="원인을 보여 주는 줄이나 값. 조사 기록에서 그대로 옮긴다"
-    )
-    cause: str = Field(
-        description="원인 설명. 세 문장 이내. 못 찾았으면 확인한 것과 아직 모르는 것"
-    )
-    found: bool = Field(description="근거를 대고 원인을 말할 수 있으면 true. 추측뿐이면 false")
-    manual_fix: str | None = Field(description="사람이 직접 해야 하는 일. 없으면 null")
+        return self.action != Action.NONE
 
 
 class ActionResult(BaseModel):

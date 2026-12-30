@@ -47,28 +47,33 @@ async def collect(incident: Incident, docker: DockerClient, known: Iterable[str]
     )
 
 
-def brief(
-    evidence: str,
+def opening(evidence: str, max_steps: int) -> str:
+    """ 조사를 시작할 때 LLM 에 넘기는 글 """
+    return f"{evidence}\n\n## 조사\n명령을 고를 기회는 {max_steps}번이다. 원인을 찾아라."
+
+
+def follow_up(
+    evidence: str,  # 조치한 뒤에 다시 모은 자료
     conclusion: Conclusion,
+    action: ActionRecord,
+    verified: CheckResult | None,
     max_steps: int,
-    action: ActionRecord | None = None,  # 실행했지만 해결하지 못한 조치. 조치한 적이 없으면 None
-    verified: CheckResult | None = None,
 ) -> str:
-    """ 2차 조사를 시작할 때 LLM 에 넘기는 글. 자료와 1차 진단, 조치했으면 그 결과까지 """
-    parts = [
-        evidence,
-        "## 1차 진단\n" + _lines({"원인": conclusion.cause, "근거": conclusion.evidence}),
-    ]
-    if action is not None:
-        result = {
-            "조치": f"{action.container} {action.kind}",
-            "결과": _ACTION_RESULTS.get(action.status, action.status),
-            "오류": action.error or "없음",
-            "조치 직후 상태": verified.observed if verified is not None else "확인하지 못함",
-        }
-        parts.append("## 실행한 조치\n" + _lines(result))
-    parts.append(f"## 조사\n명령을 고를 기회는 {max_steps}번이다. 원인을 찾아라.")
-    return "\n\n".join(parts)
+    """ 조치로 해결되지 않았을 때 같은 대화에 덧붙이는 글 """
+    result = {
+        "조치": f"{action.container} {action.kind}",
+        "결과": _ACTION_RESULTS.get(action.status, action.status),
+        "오류": action.error or "없음",
+        "조치 직후 상태": verified.observed if verified is not None else "확인하지 못함",
+    }
+    return "\n\n".join(
+        [
+            "조치를 실행했지만 해결되지 않았다. 아래 자료는 조치한 뒤에 다시 모은 것이다.",
+            "## 앞의 진단\n" + _lines({"원인": conclusion.cause, "근거": conclusion.evidence}),
+            "## 실행한 조치\n" + _lines(result),
+            opening(evidence, max_steps),
+        ]
+    )
 
 
 async def _read(title: str, source: Awaitable[str]) -> str:
