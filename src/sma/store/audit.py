@@ -4,9 +4,8 @@ import aiosqlite
 
 from sma.models import now_utc
 
-# 1,2차
-Purpose = Literal["assess", "investigate"]
-
+# LLM 을 왜 불렀는가. llm_calls.purpose 에 들어가는 값
+Purpose = Literal["investigate", "conclude"]
 
 class AuditStore:
     """ LLM 호출과, LLM 이 실행한 명령의 기록. 덧붙이기만 한다 """

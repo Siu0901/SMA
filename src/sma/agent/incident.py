@@ -15,9 +15,9 @@ from sma import policy
 from sma.redact import redact
 from sma.actions.restart import restart
 from sma.actions.recreate import recreate, remove_old, restore_old
-from sma.agent.evidence import collect, brief
-from sma.agent.format import format_acting, format_action, format_conclusion, format_finding
-from sma.agent.prompts import ASSESS_PROMPT, FINDING_PROMPT, INVESTIGATE_PROMPT
+from sma.agent.evidence import collect, follow_up, opening
+from sma.agent.format import format_acting, format_action, format_conclusion
+from sma.agent.prompts import CONCLUDE_PROMPT, INVESTIGATE_PROMPT
 from sma.agent.state import IncidentState
 from sma.agent.verify import verify
 from sma.recovery import Check
@@ -28,7 +28,6 @@ from sma.models import (
     ActionResult,
     ActionStatus,
     CheckResult,
-    Finding,
     Conclusion,
     Incident,
     Outcome,
@@ -87,7 +86,9 @@ class IncidentAgent:
 
         graph = StateGraph(IncidentState)
         graph.add_node("collect", self._collect)
-        graph.add_node("assess", self._assess)
+        graph.add_node("investigate", self._investigate)
+        graph.add_node("run_tools", self._run_tools)
+        graph.add_node("conclude", self._conclude)
         graph.add_node("check_policy", self._check_policy)
         graph.add_node("report", self._report)
         graph.add_node("request_approval", self._request_approval)
@@ -96,19 +97,21 @@ class IncidentAgent:
         graph.add_node("verify", self._verify)
         graph.add_node("settle", self._settle)
         graph.add_node("report_action", self._report_action)
-        graph.add_node("brief", self._brief)
-        graph.add_node("investigate", self._investigate)
-        graph.add_node("run_tools", self._run_tools)
-        graph.add_node("conclude", self._conclude)
-        graph.add_node("report_finding", self._report_finding)
+        graph.add_node("follow_up", self._follow_up)
 
         graph.add_edge(START, "collect")
-        graph.add_edge("collect", "assess")
-        graph.add_edge("assess", "check_policy")
+        graph.add_edge("collect", "investigate")
+        graph.add_conditional_edges(
+            "investigate", self._after_investigate, ["run_tools", "conclude"]
+        )
+        graph.add_conditional_edges(
+            "run_tools", self._after_run_tools, ["investigate", "conclude"]
+        )
+        graph.add_edge("conclude", "check_policy")
         graph.add_conditional_edges(
             "check_policy", self._after_policy, ["request_approval", "report"]
         )
-        graph.add_conditional_edges("report", self._after_report, ["brief", END])
+        graph.add_edge("report", END)
         graph.add_edge("request_approval", "wait_approval")
         graph.add_conditional_edges(
             "wait_approval", self._after_approval, ["act", "report_action"]
@@ -116,16 +119,10 @@ class IncidentAgent:
         graph.add_conditional_edges("act", self._after_act, ["verify", "settle", "report_action"])
         graph.add_edge("verify", "settle")
         graph.add_edge("settle", "report_action")
-        graph.add_conditional_edges("report_action", self._after_report_action, ["brief", END])
-        graph.add_edge("brief", "investigate")
         graph.add_conditional_edges(
-            "investigate", self._after_investigate, ["run_tools", "conclude"]
+            "report_action", self._after_report_action, ["follow_up", END]
         )
-        graph.add_conditional_edges(
-            "run_tools", self._after_run_tools, ["investigate", "conclude"]
-        )
-        graph.add_edge("conclude", "report_finding")
-        graph.add_edge("report_finding", END)
+        graph.add_edge("follow_up", "investigate")
         self._graph = graph.compile(checkpointer=checkpointer)
 
 
@@ -154,21 +151,72 @@ class IncidentAgent:
 
 
     async def _collect(self, state: IncidentState) -> dict[str, Any]:
-        return {"evidence": await collect(state["incident"], self._docker, self._secrets)}
+        """ 자료를 모아 대화를 시작한다 """
+        evidence = await collect(state["incident"], self._docker, self._secrets)
+        return {"messages": [HumanMessage(opening(evidence, self._max_steps))]}
 
 
-    async def _assess(self, state: IncidentState) -> dict[str, Any]:
+    async def _investigate(self, state: IncidentState) -> dict[str, Any]:
+        """ 지금까지의 대화를 보여 주고 다음에 실행할 명령을 묻는다 """
+        incident = state["incident"]
+        try:
+            reply = await self._llm.step(
+                [SystemMessage(INVESTIGATE_PROMPT), *state["messages"]],
+                [self._terminal(incident.id)],
+                incident_id=incident.id,
+                purpose="investigate",
+            )
+        except LlmError as e:
+            # 여기까지 알아낸 것으로 정리한다
+            log.warning("조사가 도중에 멈췄다: %s %s", incident.id, e)
+            return {}
+        return {"messages": [reply]}
+
+
+    @staticmethod
+    def _after_investigate(state: IncidentState) -> str:
+        last = state["messages"][-1]
+        return "run_tools" if isinstance(last, AIMessage) and last.tool_calls else "conclude"
+
+
+    async def _run_tools(self, state: IncidentState) -> dict[str, Any]:
+        """ LLM 이 고른 명령을 차례로 실행하고 출력을 대화에 덧붙인다 """
+        terminal = self._terminal(state["incident"].id)
+        request = state["messages"][-1]
+        assert isinstance(request, AIMessage)  # after_investigate 가 걸렀다
+        results: list[AnyMessage] = []
+        for call in request.tool_calls:
+            if call["name"] == terminal.name:
+                results.append(await terminal.ainvoke(call))
+            else:
+                text = f"{call['name']} 도구는 없다. {terminal.name} 만 쓸 수 있다"
+                results.append(ToolMessage(text, tool_call_id=call["id"]))
+        return {"messages": results}
+
+
+    def _after_run_tools(self, state: IncidentState) -> str:
+        """ 명령을 고른 횟수가 상한에 닿으면 그만둔다. 조치한 뒤에는 처음부터 다시 센다 """
+        steps = 0
+        for message in reversed(state["messages"]):
+            if isinstance(message, HumanMessage):
+                break
+            steps += isinstance(message, AIMessage)
+        return "investigate" if steps < self._max_steps else "conclude"
+
+
+    async def _conclude(self, state: IncidentState) -> dict[str, Any]:
+        """ 지금까지의 대화 전체를 넘기고 결론을 정해진 모양으로 받는다 """
         incident = state["incident"]
         try:
             conclusion = await self._llm.ask(
                 Conclusion,
                 incident_id=incident.id,
-                purpose="assess",
-                system=ASSESS_PROMPT,
-                prompt=state["evidence"],
+                purpose="conclude",
+                system=CONCLUDE_PROMPT,
+                prompt=transcript(state["messages"]),
             )
         except LlmError as e:
-            log.warning("1차 파악에 실패했다: %s %s", incident.id, e)
+            log.warning("결론을 내지 못했다: %s %s", incident.id, e)
             return {"conclusion": None}
         await self._incidents.set_conclusion(incident.id, conclusion.model_dump(mode="json"))
         return {"conclusion": conclusion}
@@ -178,6 +226,8 @@ class IncidentAgent:
         incident, conclusion = state["incident"], state["conclusion"]
         if conclusion is None or not conclusion.proposes_action:
             return {"blocked": None}
+        if await self._incidents.get_action(incident.id) is not None:
+            return {"blocked": "이 사건에서는 이미 한 번 조치했습니다."}
         blocked = await self._blocked_reason(conclusion)
         if blocked:
             log.info("조치를 막았다: %s %s", incident.id, blocked)
@@ -206,24 +256,19 @@ class IncidentAgent:
 
 
     async def _report(self, state: IncidentState) -> dict[str, Any]:
+        """ 결론을 알리고 사건을 끝낸다. 승인받을 조치가 없을 때 온다 """
         incident, conclusion, blocked = state["incident"], state["conclusion"], state["blocked"]
         await self._notifier.report(format_conclusion(incident, conclusion, blocked), incident.id)
-        if conclusion is None:
+        if conclusion is None or not (conclusion.found or conclusion.proposes_action):
             outcome = Outcome.UNKNOWN_CAUSE
-        elif conclusion.needs_investigation:
-            return {}  # 2차 조사로 이어진다
+        elif await self._incidents.get_action(incident.id) is not None:
+            outcome = Outcome.HANDED_OFF  # 조치했지만 해결하지 못했다
         elif blocked:
             outcome = Outcome.BLOCKED
         else:
             outcome = Outcome.REPORTED_ONLY
         await self._incidents.close(incident.id, outcome)
         return {}
-
-
-    @staticmethod
-    def _after_report(state: IncidentState) -> str:
-        conclusion = state["conclusion"]
-        return "brief" if conclusion is not None and conclusion.needs_investigation else END
 
 
     async def _request_approval(self, state: IncidentState) -> dict[str, Any]:
@@ -351,110 +396,29 @@ class IncidentAgent:
         )
         await self._notifier.report(text, action.incident_id)
         if _unsolved(action, verified):
-            return {}  # 2차 조사로 이어진다
+            return {} # follow_up 으로 이어진다
         if verified is not None and verified.ok:
             outcome = Outcome.RECOVERED
         else:
             outcome = _OUTCOMES.get(action.status, Outcome.HANDED_OFF)
         await self._incidents.close(action.incident_id, outcome)
-        return {}
+        return {} # follow_up 으로 이어진다
 
 
     async def _after_report_action(self, state: IncidentState) -> str:
         action = await self._get_action(state)
-        return "brief" if _unsolved(action, state.get("verified")) else END
+        return "follow_up" if _unsolved(action, state.get("verified")) else END
 
 
-    async def _brief(self, state: IncidentState) -> dict[str, Any]:
-        """ 2차 조사를 시작한다. LLM 에 넘길 첫 글을 만든다 """
-        incident, conclusion, evidence = state["incident"], state["conclusion"], state["evidence"]
-        assert conclusion is not None  # 결론이 없으면 여기로 오지 않는다
-        await self._incidents.set_stage(incident.id, Stage.INVESTIGATING)
-        action = await self._incidents.get_action(incident.id)
-        if action is not None:
-            # 1차 자료는 조치하기 전 것이다. 지금 상태로 다시 모은다
-            evidence = await collect(incident, self._docker, self._secrets)
-        text = brief(evidence, conclusion, self._max_steps, action, state.get("verified"))
-        return {"messages": [HumanMessage(redact(text, self._secrets))]}
-
-
-    async def _investigate(self, state: IncidentState) -> dict[str, Any]:
-        """ 지금까지의 대화를 보여 주고 다음에 실행할 명령을 묻는다 """
-        incident = state["incident"]
-        try:
-            reply = await self._llm.step(
-                [SystemMessage(INVESTIGATE_PROMPT), *state["messages"]],
-                [self._terminal(incident.id)],
-                incident_id=incident.id,
-                purpose="investigate",
-            )
-        except LlmError as e:
-            # 여기까지 알아낸 것으로 정리한다
-            log.warning("2차 조사가 도중에 멈췄다: %s %s", incident.id, e)
-            return {}
-        return {"messages": [reply]}
-
-
-    @staticmethod
-    def _after_investigate(state: IncidentState) -> str:
-        last = state["messages"][-1]
-        return "run_tools" if isinstance(last, AIMessage) and last.tool_calls else "conclude"
-
-
-    async def _run_tools(self, state: IncidentState) -> dict[str, Any]:
-        """ LLM 이 고른 명령을 차례로 실행하고 출력을 대화에 덧붙인다 """
-        terminal = self._terminal(state["incident"].id)
-        request = state["messages"][-1]
-        assert isinstance(request, AIMessage)  # after_investigate 가 걸렀다
-        results: list[AnyMessage] = []
-        for call in request.tool_calls:
-            if call["name"] == terminal.name:
-                results.append(await terminal.ainvoke(call))
-            else:
-                text = f"{call['name']} 도구는 없다. {terminal.name} 만 쓸 수 있다"
-                results.append(ToolMessage(text, tool_call_id=call["id"]))
-        return {"messages": results}
-
-
-    def _after_run_tools(self, state: IncidentState) -> str:
-        steps = sum(isinstance(m, AIMessage) for m in state["messages"])
-        return "investigate" if steps < self._max_steps else "conclude"
-
-
-    async def _conclude(self, state: IncidentState) -> dict[str, Any]:
-        """ 조사한 대화 전체를 넘기고 결과를 정해진 모양으로 받는다 """
+    async def _follow_up(self, state: IncidentState) -> dict[str, Any]:
+        """ 조치로 해결되지 않았다. 자료를 다시 모아 같은 대화에 덧붙이고 조사를 이어 간다 """
         incident, conclusion = state["incident"], state["conclusion"]
-        assert conclusion is not None
-        try:
-            finding = await self._llm.ask(
-                Finding,
-                incident_id=incident.id,
-                purpose="investigate",
-                system=FINDING_PROMPT,
-                prompt=transcript(state["messages"]),
-            )
-        except LlmError as e:
-            log.warning("2차 조사 결과를 정리하지 못했다: %s %s", incident.id, e)
-            return {"finding": None}
-        saved = {
-            **conclusion.model_dump(mode="json"),
-            "finding": finding.model_dump(mode="json"),
-        }
-        await self._incidents.set_conclusion(incident.id, saved)
-        return {"finding": finding}
-
-
-    async def _report_finding(self, state: IncidentState) -> dict[str, Any]:
-        incident, finding = state["incident"], state["finding"]
-        await self._notifier.report(format_finding(incident, finding), incident.id)
-        if finding is None or not finding.found:
-            outcome = Outcome.UNKNOWN_CAUSE
-        elif await self._incidents.get_action(incident.id) is not None:
-            outcome = Outcome.HANDED_OFF  # 조치했지만 해결하지 못했다
-        else:
-            outcome = Outcome.REPORTED_ONLY
-        await self._incidents.close(incident.id, outcome)
-        return {}
+        assert conclusion is not None  # 결론이 있어야 조치를 한다
+        await self._incidents.set_stage(incident.id, Stage.INVESTIGATING)
+        action = await self._get_action(state)
+        evidence = await collect(incident, self._docker, self._secrets)
+        text = follow_up(evidence, conclusion, action, state.get("verified"), self._max_steps)
+        return {"messages": [HumanMessage(redact(text, self._secrets))]}
 
 
     async def _get_action(self, state: IncidentState) -> ActionRecord:

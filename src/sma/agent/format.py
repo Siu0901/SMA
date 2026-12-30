@@ -24,18 +24,18 @@ def format_conclusion(
     if conclusion is None:
         return f"{title}\n\nLLM 을 부르지 못해 원인을 파악하지 못했습니다. 직접 확인이 필요합니다."
 
-    parts = [title, f"**원인**\n{conclusion.cause}"]
+    parts = [title, f"**{'원인' if conclusion.found else '알아낸 것'}**\n{conclusion.cause}"]
     if conclusion.evidence:
         parts.append(f"**근거**\n{_code_block(conclusion.evidence)}")
-    if conclusion.needs_investigation:
-        parts.append(f"이 자료만으로는 어떻게 고칠지 정하지 못했습니다.\n{_INVESTIGATING}")
-    elif blocked:
+    if blocked:
         name = _ACTION_NAMES[conclusion.action]
         parts.append(f"**진행하지 않은 조치**\n{name}: {blocked}\n직접 확인이 필요합니다.")
     elif conclusion.proposes_action:
         parts.append(f"**제안하는 조치**\n{_proposal(conclusion, approval_timeout_s)}")
     if conclusion.manual_fix:
         parts.append(f"**직접 하실 일**\n{conclusion.manual_fix}")
+    if not conclusion.found and not conclusion.proposes_action:
+        parts.append("원인을 확실히 찾지 못했습니다. 직접 확인이 필요합니다.")
     return "\n\n".join(parts)
 
 
