@@ -5,6 +5,7 @@ import sys
 import aiosqlite
 import discord
 from pathlib import Path
+from functools import partial
 
 from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
@@ -16,6 +17,7 @@ from sma.errors import ConfigError, SmaError
 from sma.cleanup import Cleaner
 from sma.dispatch import Dispatcher
 from sma.llm import Llm, build_model
+from sma.tools.terminal import build_terminal
 from sma.runtime.docker import DockerClient
 from sma.runtime.docker_proxy import DockerProxy
 from sma.runtime.sandbox import Sandbox
@@ -64,24 +66,35 @@ async def run(config: Config) -> None:
         log.info("읽기 전용 실행기를 확인했다")
 
         incidents = IncidentStore(conn)
+        audit = AuditStore(conn)
+        secrets = [
+            config.discord_token.get_secret_value(),
+            config.llm_api_key.get_secret_value(),
+        ]
         notifier = DiscordNotifier(bot)
         checks: dict[Source, Check] = {}
         agent = IncidentAgent(
             incidents,
             notifier,
             docker,
-            Llm(build_model(config), config.model, AuditStore(conn)),
+            Llm(build_model(config), config.model, audit),
             AsyncSqliteSaver(
                 checkpoints,
                 serde=JsonPlusSerializer(allowed_msgpack_modules=SAVED_TYPES)
             ),
             checks,
+            # 사건 번호만 넣으면 그 사건의 터미널 도구가 나오게 나머지를 미리 채운다
+            terminal=partial(
+                build_terminal,
+                sandbox,
+                audit,
+                output_limit=config.output_limit_chars,
+                secrets=secrets,
+            ),
+            max_steps=config.max_steps,
             action_cooldown_s=config.action_cooldown_s,
             approval_timeout_s=config.approval_timeout_s,
-            secrets=[
-                config.discord_token.get_secret_value(),
-                config.llm_api_key.get_secret_value(),
-            ],
+            secrets=secrets,
         )
         dispatcher = Dispatcher(incidents, notifier, agent.handle)
         detector = EventDetector(

@@ -1,9 +1,11 @@
 from sma.dispatch import describe
 from sma.store.incidents import ActionRecord
-from sma.models import Action, ActionStatus, CheckResult, Conclusion, Incident, Kind
+from sma.models import Action, ActionStatus, CheckResult, Conclusion, Incident, Kind, Finding
 
 EVIDENCE_LINES = 5
 EVIDENCE_CHARS = 200  # 근거 한 줄의 최대 길이
+
+_INVESTIGATING = "서버를 더 조사해서 알려 드리겠습니다. 몇 분 걸릴 수 있습니다."
 
 _ACTION_NAMES = {
     Action.RESTART: "재시작",
@@ -26,7 +28,7 @@ def format_conclusion(
     if conclusion.evidence:
         parts.append(f"**근거**\n{_code_block(conclusion.evidence)}")
     if conclusion.needs_investigation:
-        parts.append("이 자료만으로는 어떻게 고칠지 정하지 못했습니다. 직접 확인이 필요합니다.")
+        parts.append(f"이 자료만으로는 어떻게 고칠지 정하지 못했습니다.\n{_INVESTIGATING}")
     elif blocked:
         name = _ACTION_NAMES[conclusion.action]
         parts.append(f"**진행하지 않은 조치**\n{name}: {blocked}\n직접 확인이 필요합니다.")
@@ -65,20 +67,19 @@ def format_action(
             seen = _describe_check(incident, verified)
             return (
                 f"⚠️ {name}: 실행했지만 해결되지 않았습니다\n\n"
-                f"**지금 상태**\n{seen}\n\n"
-                "직접 확인이 필요합니다. 나중에 정상으로 돌아오면 알려 드리겠습니다."
+                f"**지금 상태**\n{seen}\n\n{_INVESTIGATING}"
             )
         case ActionStatus.ROLLED_BACK if verified is not None:
             seen = _describe_check(incident, verified)
             return (
                 f"⚠️ {name}: 실행했지만 해결되지 않아 되돌렸습니다\n\n"
                 f"**되돌리기 전 상태**\n{seen}\n\n"
-                "지금은 원래 컨테이너입니다. 직접 확인이 필요합니다."
+                f"지금은 원래 컨테이너입니다. {_INVESTIGATING}"
             )
         case ActionStatus.ROLLED_BACK:
             return (
                 f"⚠️ {name}: 실패해서 되돌렸습니다\n{action.error}\n\n"
-                "지금은 원래 컨테이너입니다. 직접 확인이 필요합니다."
+                f"지금은 원래 컨테이너입니다. {_INVESTIGATING}"
             )
         case ActionStatus.REJECTED:
             return f"🔧 {name}: 거절하셔서 실행하지 않았습니다"
@@ -87,7 +88,23 @@ def format_action(
         case ActionStatus.BLOCKED:
             return f"⚠️ {name}: 실행하지 않았습니다\n{action.error}"
         case _:
-            return f"⚠️ {name}: 실패했습니다\n{action.error}\n직접 확인이 필요합니다."
+            return f"⚠️ {name}: 실패했습니다\n{action.error}\n\n{_INVESTIGATING}"
+
+
+def format_finding(incident: Incident, finding: Finding | None) -> str:
+    """ 2차 조사 결과를 알리는 글 """
+    title = f"🔍 조사 결과: {describe(incident)}"
+    if finding is None:
+        return f"{title}\n\nLLM 을 부르지 못해 조사를 마치지 못했습니다. 직접 확인이 필요합니다."
+
+    parts = [title, f"**{'원인' if finding.found else '알아낸 것'}**\n{finding.cause}"]
+    if finding.evidence:
+        parts.append(f"**근거**\n{_code_block(finding.evidence)}")
+    if finding.manual_fix:
+        parts.append(f"**직접 하실 일**\n{finding.manual_fix}")
+    if not finding.found:
+        parts.append("원인을 확실히 찾지 못했습니다. 직접 확인이 필요합니다.")
+    return "\n\n".join(parts)
 
 
 def _describe_check(incident: Incident, verified: CheckResult | None) -> str:
