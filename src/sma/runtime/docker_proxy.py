@@ -88,7 +88,7 @@ class DockerProxy:
 
 
 def _hide(data: Any, name: str = "") -> Any:
-    """ inspect 결과에서 비밀값을 지운다. 환경 변수는 1차 자료처럼 이름만 남긴다 """
+    """ inspect 결과에서 비밀값을 지운다. 환경 변수는 이름만 남긴다 """
     if isinstance(data, dict):
         return {key: _hide(value, key) for key, value in data.items()}
     if isinstance(data, list):

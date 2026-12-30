@@ -60,7 +60,6 @@ class Llm:
     async def ask[T: BaseModel](
         self, schema: type[T], *, incident_id: str, purpose: Purpose, system: str, prompt: str
     ) -> T:
-        """ 한 번 묻고 답을 `schema` 모양으로 받는다. 1차 파악과, 2차 조사의 마지막 정리에 쓴다 """
         structured = self._model.with_structured_output(
             schema, method="json_schema", include_raw=True
         )
@@ -93,7 +92,7 @@ class Llm:
         purpose: Purpose,
     ) -> AIMessage:
         """
-        도구를 쥐여 주고 다음에 할 일을 묻는다. 2차 조사가 반복해서 부른다.
+        도구를 쥐여 주고 다음에 할 일을 묻는다.
         답의 `tool_calls` 에 실행할 도구가 들어 있고, 비어 있으면 조사가 끝난 것이다.
         도구를 실행하고 다시 부르는 일은 부르는 쪽이 한다.
         """
@@ -141,7 +140,7 @@ class Llm:
 
 
 def transcript(messages: Sequence[AnyMessage]) -> str:
-    """ 대화를 글 하나로 편다. 2차 조사에서 쌓인 대화를 마지막에 `ask` 로 넘길 때 쓴다 """
+    """ 대화를 글 하나로 편다. 조사하며 쌓인 대화를 마지막에 `ask` 로 넘길 때 쓴다 """
     return "\n\n".join(f"[{m.type}]\n{_to_text(m)}" for m in messages)
 
 
