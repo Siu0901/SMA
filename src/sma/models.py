@@ -130,21 +130,6 @@ class Conclusion(BaseModel):
         return self.action != Action.NONE
 
 
-class Finding(BaseModel):
-    """ 서버를 조사한 결과 """
-
-    model_config = ConfigDict(frozen=True)
-
-    evidence: list[str] = Field(
-        description="원인을 보여 주는 줄이나 값. 조사 기록에서 그대로 옮긴다"
-    )
-    cause: str = Field(
-        description="원인 설명. 세 문장 이내. 못 찾았으면 확인한 것과 아직 모르는 것"
-    )
-    found: bool = Field(description="근거를 대고 원인을 말할 수 있으면 true. 추측뿐이면 false")
-    manual_fix: str | None = Field(description="사람이 직접 해야 하는 일. 없으면 null")
-
-
 class ActionResult(BaseModel):
     """ 조치를 실행한 결과 """
 

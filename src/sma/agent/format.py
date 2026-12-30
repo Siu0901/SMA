@@ -1,6 +1,6 @@
 from sma.dispatch import describe
 from sma.store.incidents import ActionRecord
-from sma.models import Action, ActionStatus, CheckResult, Conclusion, Incident, Kind, Finding
+from sma.models import Action, ActionStatus, CheckResult, Conclusion, Incident, Kind
 
 EVIDENCE_LINES = 5
 EVIDENCE_CHARS = 200  # 근거 한 줄의 최대 길이
@@ -89,22 +89,6 @@ def format_action(
             return f"⚠️ {name}: 실행하지 않았습니다\n{action.error}"
         case _:
             return f"⚠️ {name}: 실패했습니다\n{action.error}\n\n{_INVESTIGATING}"
-
-
-def format_finding(incident: Incident, finding: Finding | None) -> str:
-    """ 2차 조사 결과를 알리는 글 """
-    title = f"🔍 조사 결과: {describe(incident)}"
-    if finding is None:
-        return f"{title}\n\nLLM 을 부르지 못해 조사를 마치지 못했습니다. 직접 확인이 필요합니다."
-
-    parts = [title, f"**{'원인' if finding.found else '알아낸 것'}**\n{finding.cause}"]
-    if finding.evidence:
-        parts.append(f"**근거**\n{_code_block(finding.evidence)}")
-    if finding.manual_fix:
-        parts.append(f"**직접 하실 일**\n{finding.manual_fix}")
-    if not finding.found:
-        parts.append("원인을 확실히 찾지 못했습니다. 직접 확인이 필요합니다.")
-    return "\n\n".join(parts)
 
 
 def _describe_check(incident: Incident, verified: CheckResult | None) -> str:
