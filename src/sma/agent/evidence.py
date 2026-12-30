@@ -7,7 +7,8 @@ from collections.abc import Awaitable, Iterable
 from typing import Any
 
 from sma.detect.resources import disk_paths, read_disk, read_memory
-from sma.models import Incident
+from sma.models import ActionStatus, CheckResult, Conclusion, Incident
+from sma.store.incidents import ActionRecord
 from sma.redact import redact
 from sma.runtime.docker import DockerClient
 
@@ -18,6 +19,12 @@ LOG_CHARS = 10_000
 HEALTH_CHARS = 500
 CHANGED_FILES = 20  # 이미지와 달라진 파일을 종류마다 몇 개까지 적는가
 READ_TIMEOUT_S = 15.0  # 자료 하나를 읽는 제한 시간
+
+_ACTION_RESULTS = {
+    ActionStatus.SUCCEEDED: "실행했지만 해결되지 않음",
+    ActionStatus.FAILED: "실행하지 못함",
+    ActionStatus.ROLLED_BACK: "해결되지 않아 원래 컨테이너로 되돌림",
+}
 
 # 도커가 로그 줄 앞에 붙이는 시각의 소수점 아래. 2026-12-23T01:02:03.123456789Z
 _FRACTION = re.compile(r"(?m)^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)\.\d+Z")
@@ -38,6 +45,30 @@ async def collect(incident: Incident, docker: DockerClient, known: Iterable[str]
         f"## {title}\n{_tail(redact(text, secrets), LOG_CHARS)}"
         for (title, _), text in zip(sections, texts, strict=True)
     )
+
+
+def brief(
+    evidence: str,
+    conclusion: Conclusion,
+    max_steps: int,
+    action: ActionRecord | None = None,  # 실행했지만 해결하지 못한 조치. 조치한 적이 없으면 None
+    verified: CheckResult | None = None,
+) -> str:
+    """ 2차 조사를 시작할 때 LLM 에 넘기는 글. 자료와 1차 진단, 조치했으면 그 결과까지 """
+    parts = [
+        evidence,
+        "## 1차 진단\n" + _lines({"원인": conclusion.cause, "근거": conclusion.evidence}),
+    ]
+    if action is not None:
+        result = {
+            "조치": f"{action.container} {action.kind}",
+            "결과": _ACTION_RESULTS.get(action.status, action.status),
+            "오류": action.error or "없음",
+            "조치 직후 상태": verified.observed if verified is not None else "확인하지 못함",
+        }
+        parts.append("## 실행한 조치\n" + _lines(result))
+    parts.append(f"## 조사\n명령을 고를 기회는 {max_steps}번이다. 원인을 찾아라.")
+    return "\n\n".join(parts)
 
 
 async def _read(title: str, source: Awaitable[str]) -> str:
