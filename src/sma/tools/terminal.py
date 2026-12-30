@@ -63,7 +63,11 @@ def build_terminal(
         return text
 
     return StructuredTool.from_function(
-        coroutine=terminal, name=NAME, description=_DESCRIPTION
+        coroutine=terminal,
+        name=NAME,
+        description=_DESCRIPTION,
+        # LLM 이 command 를 빠뜨리면 예외 대신 이 글을 돌려준다
+        handle_validation_error="command 에 실행할 명령을 글로 적어야 한다",
     )
 
 
